@@ -1,0 +1,27 @@
+name: BTC Whale Scanner
+
+on:
+  schedule:
+    - cron: '*/15 * * * *' # يعمل كل 15 دقائق (يمكنك تغييره إلى 15)
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install requests pandas mplfinance
+
+      - name: Run BTC scanner
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python btc_scanner.py

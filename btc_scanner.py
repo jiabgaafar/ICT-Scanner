@@ -5,7 +5,13 @@ import pandas as pd
 import mplfinance as mpf
 import io
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+RAW_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+# تنظيف التوكن تلقائياً سواء كان رابطاً كاملاً أو رمزاً فقط
+if "/bot" in RAW_TOKEN:
+    BOT_TOKEN = RAW_TOKEN.split("/bot")[-1].strip("/")
+else:
+    BOT_TOKEN = RAW_TOKEN
+
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
@@ -87,14 +93,14 @@ def check_btc_price_and_volume():
         raw_data = res.get("data", [])
         if len(raw_data) < 7: return alerts
 
-        current = raw_data
-        previous = raw_data[2:]
+        _, current, *previous = raw_data
+        _, open_s, _, _, close_s, _, _, quote_vol_s, _ = current
         
-        open_p = float(current)
-        close_p = float(current)
-        quote_vol_5m = float(current)
+        open_p = float(open_s)
+        close_p = float(close_s)
+        quote_vol_5m = float(quote_vol_s)
         
-        avg_quote_vol = sum(float(c) for c in previous) / len(previous)
+        avg_quote_vol = sum(float(c.pop(7)) for c in previous) / len(previous)
         
         if open_p <= 0 or avg_quote_vol <= 0: return alerts
 
@@ -118,8 +124,12 @@ def check_btc_oi():
         data_list = res.get("data", [])
         
         if len(data_list) >= 2:
-            new_oi = float(data_list)
-            old_oi = float(data_list)
+            latest_item, prev_item, *_ = data_list
+            _, new_oi_s, _ = latest_item
+            _, old_oi_s, _ = prev_item
+            
+            new_oi = float(new_oi_s)
+            old_oi = float(old_oi_s)
             
             if old_oi > 0:
                 oi_change = ((new_oi - old_oi) / old_oi) * 100
@@ -147,9 +157,9 @@ def main():
         for alert in all_alerts:
             for chat_id in CHAT_IDS:
                 if chart_image:
-                    send_telegram_photo(chart_image, alert['text'], chat_id)
+                    send_telegram_photo(chart_image, alert.get('text'), chat_id)
                 else:
-                    send_telegram(alert['text'])
+                    send_telegram(alert.get('text'))
     else:
         print("ℹ️ البيتكوين هادئ حالياً. لا توجد حركة سيولة قوية.")
         if EVENT_NAME == "workflow_dispatch":

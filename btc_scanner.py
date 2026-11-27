@@ -18,16 +18,22 @@ OKX_BASE = "https://okx.com"
 
 # --- إرسال النصوص ---
 def send_telegram(message):
-    if not BOT_TOKEN or not CHAT_IDS: return False
+    if not BOT_TOKEN or not CHAT_IDS:
+        print("❌ خطأ: BOT_TOKEN أو CHAT_ID فارغ في إعدادات Secrets!")
+        return False
     url = f"{TG_BASE}{BOT_TOKEN}/sendMessage"
     success = False
     for chat_id in CHAT_IDS:
         payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML"}
         try:
-            if session.post(url, json=payload, timeout=15).json().get("ok"):
+            res = session.post(url, json=payload, timeout=15).json()
+            if res.get("ok"):
                 print(f"✅ تم إرسال النص إلى: {chat_id}")
                 success = True
-        except Exception: pass
+            else:
+                print(f"❌ رفض تيليجرام الإرسال إلى ({chat_id}): {res}")
+        except Exception as e:
+            print(f"❌ خطأ في الاتصال بتيليجرام: {e}")
     return success
 
 # --- إرسال الصور ---
@@ -37,10 +43,14 @@ def send_telegram_photo(photo_buf, caption, chat_id):
     files = {'photo': ('btc_chart.png', photo_buf, 'image/png')}
     data = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
     try:
-        if session.post(url, data=data, files=files, timeout=15).json().get("ok"):
+        res = session.post(url, data=data, files=files, timeout=15).json()
+        if res.get("ok"):
             print(f"✅ تم إرسال الصورة إلى: {chat_id}")
             return True
-    except Exception: pass
+        else:
+            print(f"❌ رفض تيليجرام إرسال الصورة إلى ({chat_id}): {res}")
+    except Exception as e:
+        print(f"❌ خطأ في إرسال الصورة: {e}")
     return False
 
 # --- توليد شارت البيتكوين من OKX ---
@@ -50,7 +60,6 @@ def generate_btc_chart():
         raw_data = res.get("data", [])
         if not raw_data: return None
 
-        # OKX ترتب الشموع من الأحدث للأقدم، لذا نعكسها للرسم
         raw_data.reverse()
         df = pd.DataFrame(raw_data, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'volCcy', 'volCcyQuote', 'confirm'])
         df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
@@ -78,15 +87,14 @@ def check_btc_price_and_volume():
         raw_data = res.get("data", [])
         if len(raw_data) < 7: return alerts
 
-        # في OKX: العنصر 0 هو الشمعة الحالية المفتوحة، العنصر 1 هو آخر شمعة مغلقة
-        current = raw_data[1]
+        current = raw_data
         previous = raw_data[2:]
         
-        open_p = float(current[1])
-        close_p = float(current[4])
-        quote_vol_5m = float(current[7]) # السيولة بالدولار
+        open_p = float(current)
+        close_p = float(current)
+        quote_vol_5m = float(current)
         
-        avg_quote_vol = sum(float(c[7]) for c in previous) / len(previous)
+        avg_quote_vol = sum(float(c) for c in previous) / len(previous)
         
         if open_p <= 0 or avg_quote_vol <= 0: return alerts
 
@@ -110,9 +118,8 @@ def check_btc_oi():
         data_list = res.get("data", [])
         
         if len(data_list) >= 2:
-            # data_list[0][1] هي قيمة العقود المفتوحة الأحدث، و data_list[1][1] التي قبلها
-            new_oi = float(data_list[0][1])
-            old_oi = float(data_list[1][1])
+            new_oi = float(data_list)
+            old_oi = float(data_list)
             
             if old_oi > 0:
                 oi_change = ((new_oi - old_oi) / old_oi) * 100

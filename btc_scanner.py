@@ -13,9 +13,8 @@ EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 session = requests.Session()
 session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/1.0"})
 
-TG_BASE      = "https://telegram.org"
-BINANCE_BASE = "https://binance.vision"
-OKX_BASE     = "https://okx.com"
+TG_BASE  = "https://telegram.org"
+OKX_BASE = "https://okx.com"
 
 # --- إرسال النصوص ---
 def send_telegram(message):
@@ -44,13 +43,16 @@ def send_telegram_photo(photo_buf, caption, chat_id):
     except Exception: pass
     return False
 
-# --- توليد شارت البيتكوين ---
+# --- توليد شارت البيتكوين من OKX ---
 def generate_btc_chart():
     try:
-        res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": "BTCUSDT", "interval": "5m", "limit": 50}, timeout=10).json()
-        if not isinstance(res, list): return None
+        res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": "BTC-USDT-SWAP", "bar": "5m", "limit": 50}, timeout=10).json()
+        raw_data = res.get("data", [])
+        if not raw_data: return None
 
-        df = pd.DataFrame(res, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'tbbav', 'tbqav', 'ignore'])
+        # OKX ترتب الشموع من الأحدث للأقدم، لذا نعكسها للرسم
+        raw_data.reverse()
+        df = pd.DataFrame(raw_data, columns=['time', 'open', 'high', 'low', 'close', 'volume', 'volCcy', 'volCcyQuote', 'confirm'])
         df['time'] = pd.to_datetime(df['time'].astype(int), unit='ms')
         df.set_index('time', inplace=True)
         
@@ -68,34 +70,34 @@ def generate_btc_chart():
         print(f"فشل توليد الشارت: {e}")
         return None
 
-# ================== فحص حركة السعر والسيولة (Spot) ==================
+# ================== فحص حركة السعر والسيولة (Futures) ==================
 def check_btc_price_and_volume():
     alerts = []
     try:
-        res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": "BTCUSDT", "interval": "5m", "limit": 7}, timeout=8).json()
-        if not isinstance(res, list) or len(res) < 7: return alerts
+        res = session.get(f"{OKX_BASE}/api/v5/market/candles", params={"instId": "BTC-USDT-SWAP", "bar": "5m", "limit": 7}, timeout=10).json()
+        raw_data = res.get("data", [])
+        if len(raw_data) < 7: return alerts
 
-        current = res[-2]
-        previous = res[:-2]
+        # في OKX: العنصر 0 هو الشمعة الحالية المفتوحة، العنصر 1 هو آخر شمعة مغلقة
+        current = raw_data[1]
+        previous = raw_data[2:]
         
         open_p = float(current[1])
         close_p = float(current[4])
-        vol_5m = float(current[5])
-        quote_vol_5m = float(current[7])
+        quote_vol_5m = float(current[7]) # السيولة بالدولار
         
-        avg_vol = sum(float(c[5]) for c in previous) / len(previous)
         avg_quote_vol = sum(float(c[7]) for c in previous) / len(previous)
         
-        if open_p <= 0 or avg_vol <= 0: return alerts
+        if open_p <= 0 or avg_quote_vol <= 0: return alerts
 
         price_change = ((close_p - open_p) / open_p) * 100
         vol_mult = quote_vol_5m / avg_quote_vol
 
         if quote_vol_5m > 10000000 and vol_mult >= 1.5:
             if price_change >= 0.2:
-                alerts.append({"text": f"🚀 <b>انفجار شرائي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b> من المتوسط)"})
+                alerts.append({"text": f"🚀 <b>انفجار شرائي — عقود البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b> من المتوسط)"})
             elif price_change <= -0.2:
-                alerts.append({"text": f"🩸 <b>انفجار بيعي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n💸 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b> من المتوسط)"})
+                alerts.append({"text": f"🩸 <b>انفجار بيعي — عقود البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n💸 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b> من المتوسط)"})
     except Exception as e:
         print(f"خطأ في فحص سعر البيتكوين: {e}")
     return alerts
@@ -104,18 +106,16 @@ def check_btc_price_and_volume():
 def check_btc_oi():
     alerts = []
     try:
-        # جلب تغيرات العقود المفتوحة من OKX (تعمل بدون حظر على GitHub)
         res = session.get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", params={"ccy": "BTC", "period": "5m"}, timeout=10).json()
         data_list = res.get("data", [])
         
         if len(data_list) >= 2:
-            # صيغة بيانات OKX: [timestamp, oi, vol]
-            new_oi = float(data_list)
-            old_oi = float(data_list)
+            # data_list[0][1] هي قيمة العقود المفتوحة الأحدث، و data_list[1][1] التي قبلها
+            new_oi = float(data_list[0][1])
+            old_oi = float(data_list[1][1])
             
             if old_oi > 0:
                 oi_change = ((new_oi - old_oi) / old_oi) * 100
-                # تغير بنسبة 0.5% في عقود البيتكوين يعتبر ضخماً جداً
                 if oi_change >= 0.5:
                     alerts.append({"text": f"🟢 <b>تدفق عقود ضخم (OI) — BTC</b>\n📈 ارتفاع OI (5د): <b>+{oi_change:.2f}%</b>\n💰 العقود المفتوحة: <b>{new_oi:,.0f} BTC</b>"})
                 elif oi_change <= -0.5:
@@ -126,7 +126,7 @@ def check_btc_oi():
 
 # ================== التشغيل الرئيسي ==================
 def main():
-    print("🚀 بدء رادار البيتكوين (BTC) فقط...")
+    print("🚀 بدء رادار عقود البيتكوين (BTC)...")
     
     price_alerts = check_btc_price_and_volume()
     oi_alerts = check_btc_oi()
@@ -146,7 +146,7 @@ def main():
     else:
         print("ℹ️ البيتكوين هادئ حالياً. لا توجد حركة سيولة قوية.")
         if EVENT_NAME == "workflow_dispatch":
-            send_telegram("✅ <b>رادار البيتكوين يعمل!</b>\nتم الفحص بنجاح، والبيتكوين مستقر حالياً (لا توجد سيولة غير طبيعية).")
+            send_telegram("✅ <b>رادار عقود البيتكوين يعمل بنجاح!</b>\nتم الفحص دون أي أخطاء، والسوق مستقر حالياً.")
 
 if __name__ == "__main__":
     main()

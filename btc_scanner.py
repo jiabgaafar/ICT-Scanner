@@ -13,9 +13,9 @@ EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 session = requests.Session()
 session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/1.0"})
 
-TG_BASE      = "https://api.telegram.org/bot"
-BINANCE_BASE = "https://data-api.binance.vision/api/v3"
-BYBIT_BASE   = "https://api.bybit.com"
+TG_BASE      = "https://telegram.org"
+BINANCE_BASE = "https://binance.vision"
+OKX_BASE     = "https://okx.com"
 
 # --- إرسال النصوص ---
 def send_telegram(message):
@@ -68,21 +68,20 @@ def generate_btc_chart():
         print(f"فشل توليد الشارت: {e}")
         return None
 
-# ================== فحص حركة السعر والسيولة (Spot/Futures) ==================
+# ================== فحص حركة السعر والسيولة (Spot) ==================
 def check_btc_price_and_volume():
     alerts = []
     try:
-        # جلب بيانات شمعة 5 دقائق للبيتكوين من Binance
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": "BTCUSDT", "interval": "5m", "limit": 7}, timeout=8).json()
         if not isinstance(res, list) or len(res) < 7: return alerts
 
-        current = res[-2] # الشمعة المغلقة
+        current = res[-2]
         previous = res[:-2]
         
         open_p = float(current[1])
         close_p = float(current[4])
-        vol_5m = float(current[5]) # حجم التداول بالبيتكوين
-        quote_vol_5m = float(current[7]) # حجم التداول بالدولار
+        vol_5m = float(current[5])
+        quote_vol_5m = float(current[7])
         
         avg_vol = sum(float(c[5]) for c in previous) / len(previous)
         avg_quote_vol = sum(float(c[7]) for c in previous) / len(previous)
@@ -92,7 +91,6 @@ def check_btc_price_and_volume():
         price_change = ((close_p - open_p) / open_p) * 100
         vol_mult = quote_vol_5m / avg_quote_vol
 
-        # شروط البيتكوين: سيولة 5 دقائق تتجاوز 10 مليون دولار، وحركة سعرية 0.2%، وسيولة أعلى من المتوسط بـ 1.5 مرة
         if quote_vol_5m > 10000000 and vol_mult >= 1.5:
             if price_change >= 0.2:
                 alerts.append({"text": f"🚀 <b>انفجار شرائي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b> من المتوسط)"})
@@ -106,13 +104,14 @@ def check_btc_price_and_volume():
 def check_btc_oi():
     alerts = []
     try:
-        # جلب تغيرات العقود المفتوحة من Bybit
-        res = session.get(f"{BYBIT_BASE}/v5/market/open-interest", params={"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 2}, timeout=8).json()
-        data_list = res.get("result", {}).get("list", [])
+        # جلب تغيرات العقود المفتوحة من OKX (تعمل بدون حظر على GitHub)
+        res = session.get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", params={"ccy": "BTC", "period": "5m"}, timeout=10).json()
+        data_list = res.get("data", [])
         
         if len(data_list) >= 2:
-            new_oi = float(data_list[0]["openInterest"])
-            old_oi = float(data_list[1]["openInterest"])
+            # صيغة بيانات OKX: [timestamp, oi, vol]
+            new_oi = float(data_list)
+            old_oi = float(data_list)
             
             if old_oi > 0:
                 oi_change = ((new_oi - old_oi) / old_oi) * 100

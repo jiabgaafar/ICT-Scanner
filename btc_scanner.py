@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime
 import requests
 import pandas as pd
@@ -11,7 +12,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/4.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/5.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
@@ -21,17 +22,34 @@ def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return False
     url = f"{TG_BASE}{BOT_TOKEN}/sendMessage"
     for chat_id in CHAT_IDS:
-        try: session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+        try: 
+            res = session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
+            if res.status_code == 429:
+                retry = res.json().get("parameters", {}).get("retry_after", 5)
+                time.sleep(retry)
+                session.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}, timeout=15)
         except Exception: pass
+        time.sleep(1.5)
 
 def send_telegram_photo(photo_buf, caption, chat_id):
     photo_buf.seek(0)
     url = f"{TG_BASE}{BOT_TOKEN}/sendPhoto"
     files = {'photo': ('btc_chart.png', photo_buf, 'image/png')}
+    data = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
     try:
-        if session.post(url, data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}, files=files, timeout=15).json().get("ok"):
+        res = session.post(url, data=data, files=files, timeout=15)
+        res_json = res.json()
+        if res_json.get("ok"):
             print(f"✅ تم إرسال الصورة إلى: {chat_id}")
-    except Exception: pass
+        elif res.status_code == 429:
+            retry_after = res_json.get("parameters", {}).get("retry_after", 5)
+            print(f"⚠️ تجاوز حد تيليجرام. الانتظار {retry_after} ثانية...")
+            time.sleep(retry_after)
+            photo_buf.seek(0)
+            session.post(url, data=data, files=files, timeout=15)
+    except Exception as e: 
+        print(f"خطأ في الإرسال: {e}")
+    time.sleep(2)
 
 def generate_btc_chart():
     try:
@@ -63,14 +81,16 @@ def generate_btc_chart():
 def check_btc():
     alerts = []
     try:
+        # 1. فحص السعر والسيولة اللحظية
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": "BTCUSDT", "interval": "5m", "limit": 7}, timeout=8).json()
         if not isinstance(res, list) or len(res) < 7: return alerts
 
-        current = res[-1] 
+        current = res[-1] # الشمعة الحالية
         previous = res[:-1]
-        open_p, close_p, quote_vol_5m = float(current[1]), float(current[4]), float(current[7])
-        if close_p <= 0: return alerts
-        base_vol = quote_vol_5m / close_p
+        
+        open_p = float(current[1])
+        close_p = float(current[4])
+        quote_vol_5m = float(current[7]) 
         
         avg_quote_vol = sum(float(c[7]) for c in previous) / len(previous)
         if open_p <= 0 or avg_quote_vol <= 0: return alerts
@@ -78,12 +98,16 @@ def check_btc():
         price_change = ((close_p - open_p) / open_p) * 100
         vol_mult = quote_vol_5m / avg_quote_vol
 
-        if quote_vol_5m > 3000000 and vol_mult >= 1.2:
-            if price_change >= 0.05:
-                alerts.append({"text": f"BTC/USDT [Binance]\nBig Whales Buying Activity 🟢\n{base_vol:,.2f} BTC have been bought\n💰 Price: {close_p:,.2f} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT\n⏳ Duration: 5 minutes"})
-            elif price_change <= -0.05:
-                alerts.append({"text": f"BTC/USDT [Binance]\nBig Whales Selling Activity 🔴\n{base_vol:,.2f} BTC have been sold\n💰 Price: {close_p:,.2f} USDT ({price_change:+.2f}%)\n📊 Order Size: {quote_vol_5m/1000:,.2f}K USDT\n⏳ Duration: 5 minutes"})
+        print(f"🔍 [BTC Live] Price: {close_p:,.2f} | Change: {price_change:+.3f}% | Vol: ${quote_vol_5m:,.0f} | VolMult: {vol_mult:.2f}x")
 
+        # شروط البيتكوين الحساسة (سيولة مليون دولار + 10% زيادة عن المتوسط)
+        if quote_vol_5m > 1000000 and vol_mult >= 1.1:
+            if price_change >= 0.02:
+                alerts.append({"text": f"🚀 <b>انفجار شرائي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b>)"})
+            elif price_change <= -0.02:
+                alerts.append({"text": f"🩸 <b>انفجار بيعي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n💸 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b>)"})
+
+        # 2. فحص العقود المفتوحة (OI)
         res_bybit = session.get(f"{BYBIT_BASE}/v5/market/open-interest", params={"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 2}, timeout=8)
         if res_bybit.status_code == 200:
             data_list = res_bybit.json().get("result", {}).get("list", [])
@@ -92,29 +116,31 @@ def check_btc():
                 old_oi = float(data_list[1]["openInterest"])
                 if old_oi > 0:
                     oi_change = ((new_oi - old_oi) / old_oi) * 100
-                    if oi_change >= 0.3:
-                        alerts.append({"text": f"BTC/USDT [Bybit - OI]\nBig Whales Entering 🟢\n📈 OI Surge: +{oi_change:.2f}%\n💰 Open Interest: {new_oi:,.0f} BTC"})
-                    elif oi_change <= -0.3:
-                        alerts.append({"text": f"BTC/USDT [Bybit - OI]\nBig Whales Exiting 🔴\n📉 OI Drop: {oi_change:.2f}%\n💰 Open Interest: {new_oi:,.0f} BTC"})
+                    print(f"🔍 [BTC OI] Change: {oi_change:+.3f}%")
+                    if oi_change >= 0.1:
+                        alerts.append({"text": f"🟢 <b>تدفق عقود ضخم (OI) — BTC</b>\n📈 ارتفاع OI: <b>+{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>"})
+                    elif oi_change <= -0.1:
+                        alerts.append({"text": f"🔴 <b>تصفية عقود (OI) — BTC</b>\n📉 انخفاض OI: <b>{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>"})
 
-    except Exception as e: pass
+    except Exception as e:
+        print(f"خطأ في فحص البيتكوين: {e}")
     return alerts
 
 def main():
-    print("🚀 بدء رادار البيتكوين...")
+    print("🚀 بدء رادار البيتكوين (BTC)...")
     all_alerts = check_btc()
 
     if all_alerts:
-        print(f"📊 تم رصد {len(all_alerts)} حركة. جاري توليد الشارت...")
+        print(f"📊 تم رصد {len(all_alerts)} حركة في البيتكوين. جاري توليد الشارت...")
         chart_image = generate_btc_chart()
         for alert in all_alerts:
             for chat_id in CHAT_IDS:
                 if chart_image: send_telegram_photo(chart_image, alert['text'], chat_id)
                 else: send_telegram(alert['text'])
     else:
-        print("ℹ️ البيتكوين هادئ حالياً.")
+        print("ℹ️ البيتكوين هادئ حالياً. لا توجد حركة سيولة قوية.")
         if EVENT_NAME == "workflow_dispatch":
-            send_telegram("✅ <b>رادار البيتكوين يعمل!</b>\nالبيتكوين مستقر حالياً.")
+            send_telegram("✅ <b>رادار البيتكوين يعمل!</b>\nتم الفحص بنجاح، والبيتكوين مستقر حالياً.")
 
 if __name__ == "__main__":
     main()

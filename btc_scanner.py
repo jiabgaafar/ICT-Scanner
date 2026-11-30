@@ -101,7 +101,7 @@ def check_btc():
         print(f"🔍 [BTC Live] Price: {close_p:,.2f} | Change: {price_change:+.3f}% | Vol: ${quote_vol_5m:,.0f} | VolMult: {vol_mult:.2f}x")
 
         # شروط البيتكوين الحساسة (سيولة مليون دولار + 10% زيادة عن المتوسط)
-        if quote_vol_5m > 1000000 and vol_mult >= 1.1:
+        if quote_vol_5m > 1000000 and vol_mult >= 0.3:
             if price_change >= 0.02:
                 alerts.append({"text": f"🚀 <b>انفجار شرائي — البيتكوين (BTC)</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 السيولة (5د): <b>${quote_vol_5m:,.0f}</b> (<b>{vol_mult:.1f}x</b>)"})
             elif price_change <= -0.02:

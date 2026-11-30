@@ -1,0 +1,38 @@
+name: Crypto News Bot
+
+on:
+  schedule:
+    - cron: '5,35 * * * *' # يعمل في الدقيقة 5 و 35 من كل ساعة (لتجنب التداخل مع بوت الحيتان)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run News Scanner
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python news_scanner.py
+
+      - name: Commit and Push Cache
+        run: |
+          git config --global user.name "GitHub Actions Bot"
+          git config --global user.email "actions@github.com"
+          git add news_cache.json
+          git commit -m "Update news cache [skip ci]" || echo "No changes to commit"
+          git push

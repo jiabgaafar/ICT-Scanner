@@ -25,14 +25,23 @@ jobs:
 
       - name: Run News Scanner
         env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
+          BOT_TOKEN: ${{ secrets.NEWS_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.NEWS_CHAT_ID }}
         run: python news_scanner.py
 
       - name: Commit and Push Cache
         run: |
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          git add news_cache.json
-          git commit -m "Update news cache [skip ci]" || echo "No changes to commit"
-          git push
+          if [ -f news_cache.json ]; then
+            git add news_cache.json
+            if git diff --quiet && git diff --staged --quiet; then
+              echo "No changes to commit"
+            else
+              git commit -m "Update news cache [skip ci]"
+              git push
+            fi
+          else
+            echo "news_cache.json not found, skipping commit"
+          fi
+        continue-on-error: true

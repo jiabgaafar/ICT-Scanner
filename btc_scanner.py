@@ -12,7 +12,7 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/6.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 BTC_Scanner/7.0"})
 
 TG_BASE      = "https://api.telegram.org/bot"
 BINANCE_BASE = "https://data-api.binance.vision/api/v3"
@@ -87,19 +87,18 @@ def format_money(amount):
 def check_btc():
     alerts = []
     try:
-        # 1. فحص السعر والسيولة (نستخدم الشمعة المغلقة res[-2] لتجنب التلاعب)
+        # فحص السعر والسيولة باستخدام الشمعة المغلقة res[-2] لتجنب التلاعب
         res = session.get(f"{BINANCE_BASE}/klines", params={"symbol": "BTCUSDT", "interval": "5m", "limit": 7}, timeout=8).json()
         if not isinstance(res, list) or len(res) < 7: return alerts
 
-        closed_candle = res[-2] # 🔴 الشمعة المغلقة
+        closed_candle = res[-2] 
         previous = res[:-2]
         
         open_p = float(closed_candle[1])
         close_p = float(closed_candle[4])
-        quote_vol = float(closed_candle[7]) # إجمالي السيولة
-        taker_buy_vol = float(closed_candle[10]) # سيولة المشترين الحقيقية
+        quote_vol = float(closed_candle[7]) 
+        taker_buy_vol = float(closed_candle[10]) 
         
-        # حساب سيولة البائعين
         taker_sell_vol = quote_vol - taker_buy_vol
         
         avg_quote_vol = sum(float(c[7]) for c in previous) / len(previous)
@@ -107,27 +106,28 @@ def check_btc():
 
         price_change = ((close_p - open_p) / open_p) * 100
         vol_mult = quote_vol / avg_quote_vol
-        buy_pct = (taker_buy_vol / quote_vol) * 100 if quote_vol > 0 else 0
+        buy_pct = (taker_buy_vol / quote_vol) * 100 if quote_vol > 0 else 50
 
         print(f"🔍 [BTC] Price: {close_p:,.2f} | Chg: {price_change:+.2f}% | Vol: {format_money(quote_vol)} | Buyers: {buy_pct:.1f}%")
 
-        # تحديد نوع السيولة بدقة
-        if quote_vol > 3000000 and vol_mult >= 1.2:
-            if price_change >= 0.05:
-                # السعر صعد
-                if buy_pct >= 55:
-                    alerts.append({"text": f"🚀 <b>دخول سيولة شرائية (صعود حقيقي) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b> (<b>{vol_mult:.1f}x</b>)\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>"})
-                else:
-                    alerts.append({"text": f"⚠️ <b>صعود بسيولة بيعية (Short Squeeze) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b>\n🟢 المشترين: <b>{format_money(taker_buy_vol)}</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)}</b>"})
+        # التحقق من وجود سيولة قوية (تجاوز 2 مليون دولار و 1.1 ضعف المتوسط)
+        if quote_vol > 2000000 and vol_mult >= 1.1:
             
-            elif price_change <= -0.05:
-                # السعر نزل
-                if buy_pct < 45:
-                    alerts.append({"text": f"🩸 <b>خروج سيولة (تصريف حقيقي) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b> (<b>{vol_mult:.1f}x</b>)\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>"})
+            # 🟢 حالة الصعود
+            if price_change >= 0.05:
+                if buy_pct >= 50:
+                    alerts.append({"text": f"🚀 <b>صعود حقيقي بسيولة شرائية — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b> (<b>{vol_mult:.1f}x</b>)\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>"})
                 else:
-                    alerts.append({"text": f"⚠️ <b>هبوط بسيولة شرائية (امتصاص/خداع) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b>\n🟢 المشترين: <b>{format_money(taker_buy_vol)}</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)}</b>"})
+                    alerts.append({"text": f"⚠️ <b>صعود بضغط بيعي (Short Squeeze) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>+{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b>\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>\n💡 <i>السعر صعد رغم كثرة البيع (تصفية شورتات).</i>"})
+            
+            # 🔴 حالة النزول
+            elif price_change <= -0.05:
+                if buy_pct < 50:
+                    alerts.append({"text": f"🩸 <b>هبوط حقيقي بسيولة بيعية (تصريف) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b> (<b>{vol_mult:.1f}x</b>)\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>"})
+                else:
+                    alerts.append({"text": f"⚠️ <b>هبوط بضغط شرائي (امتصاص/خداع) — BTC</b>\n💵 السعر: <code>${close_p:,.2f}</code> (<b>{price_change:.2f}%</b>)\n🔥 إجمالي السيولة: <b>{format_money(quote_vol)}</b>\n🟢 المشترين: <b>{format_money(taker_buy_vol)} ({buy_pct:.1f}%)</b>\n🔴 البائعين: <b>{format_money(taker_sell_vol)} ({100-buy_pct:.1f}%)</b>\n💡 <i>السعر نزل رغم كثرة الشراء (أوامر بيع مخفية/حيتان).</i>"})
 
-        # 2. فحص العقود المفتوحة (OI) مع تفسير الحركة
+        # فحص العقود المفتوحة (OI)
         res_bybit = session.get(f"{BYBIT_BASE}/v5/market/open-interest", params={"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 2}, timeout=8)
         if res_bybit.status_code == 200:
             data_list = res_bybit.json().get("result", {}).get("list", [])
@@ -139,16 +139,16 @@ def check_btc():
                     print(f"🔍 [BTC OI] Change: {oi_change:+.3f}%")
                     
                     if oi_change >= 0.15:
-                        alerts.append({"text": f"🟢 <b>تدفق عقود ضخم (OI) — BTC</b>\n📈 ارتفاع OI: <b>+{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>\n💡 <i>(دخول أموال جديدة للسوق، إما لونج أو شورت)</i>"})
+                        alerts.append({"text": f"🟢 <b>تدفق عقود ضخم (OI) — BTC</b>\n📈 ارتفاع OI: <b>+{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>\n💡 <i>(دخول أموال جديدة للسوق).</i>"})
                     elif oi_change <= -0.15:
-                        alerts.append({"text": f"🔴 <b>تصفية عقود (OI) — BTC</b>\n📉 انخفاض OI: <b>{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>\n💡 <i>(إغلاق مراكز أو تصفية إجبارية Long/Short)</i>"})
+                        alerts.append({"text": f"🔴 <b>تصفية عقود (OI) — BTC</b>\n📉 انخفاض OI: <b>{oi_change:.2f}%</b>\n💰 العقود: <b>{new_oi:,.0f} BTC</b>\n💡 <i>(إغلاق مراكز أو تصفية إجبارية).</i>"})
 
     except Exception as e:
         print(f"خطأ في فحص البيتكوين: {e}")
     return alerts
 
 def main():
-    print("🚀 بدء رادار البيتكوين (تحليل المشترين والبائعين)...")
+    print("🚀 بدء رادار البيتكوين (تحليل الصعود والنزول)...")
     all_alerts = check_btc()
 
     if all_alerts:

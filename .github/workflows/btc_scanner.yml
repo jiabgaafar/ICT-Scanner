@@ -2,7 +2,7 @@ name: BTC Whale Scanner
 
 on:
   schedule:
-    - cron: '*/15 * * * *' # يعمل كل 15 دقائق (يمكنك تغييره إلى 15)
+    - cron: '*/5 * * * *' # يعمل كل 15 دقائق (يمكنك تغييره إلى 15)
   workflow_dispatch:
 
 jobs:

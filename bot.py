@@ -1,47 +1,46 @@
+import os
 import sys
 import time
 import requests
 from datetime import datetime
 from binance.spot import Spot
 
-# ============================================
-#           ⚙️  قسم الضبط (عدّل هنا فقط)
-# ============================================
-BOT_TOKEN = ""      # ← ضع توكن البوت هنا (من BotFather)
-CHAT_ID   = ""      # ← ضع رقم الدردشة هنا (من getUpdates)
-# ============================================
+# 🔴 قراءة الأسرار من GitHub (بدون كتابة التوكن يدوياً)
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
-# إعدادات المراقبة (يمكنك تعديلها إن أردت)
+# ⚙️ إعدادات المراقبة
 FLOW_THRESHOLD_USDT = 150_000   # عتبة التنبيه بالدولار
 TOP_N_SYMBOLS       = 50        # عدد الأزواج المراقبة
 TRADES_LIMIT        = 200       # عدد الصفقات لقياس التدفق
 MAX_ALERTS_PER_RUN  = 3         # أقصى تنبيهات في التشغيل الواحد
 
-# التحقق من الإعدادات
-if not BOT_TOKEN or not CHAT_ID:
-    print("❌ خطأ: لم تملأ قسم الضبط في أعلى الملف.")
-    print("   - BOT_TOKEN: ضع توكن البوت من BotFather")
-    print("   - CHAT_ID: ضع رقم الدردشة من getUpdates")
+if not BOT_TOKEN or not CHAT_IDS:
+    print("❌ خطأ: BOT_TOKEN أو CHAT_ID غير موجود في إعدادات GitHub.")
     sys.exit(1)
 
 client = Spot()
 
-
 def send_message(text: str):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "Markdown"}
-    try:
-        requests.post(url, json=payload, timeout=15).raise_for_status()
-    except Exception as e:
-        print(f"فشل الإرسال: {e}")
-
+    for chat_id in CHAT_IDS:
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+        try:
+            res = requests.post(url, json=payload, timeout=15)
+            if res.status_code == 429:
+                retry = res.json().get("parameters", {}).get("retry_after", 5)
+                time.sleep(retry)
+                requests.post(url, json=payload, timeout=15)
+        except Exception as e:
+            print(f"فشل الإرسال إلى {chat_id}: {e}")
+        time.sleep(1.5) # تأخير بين الرسائل
 
 def get_top_symbols():
     tickers = client.ticker_24hr()
     usdt = [(t["symbol"], float(t["quoteVolume"])) for t in tickers if t["symbol"].endswith("USDT")]
     usdt.sort(key=lambda x: x[1], reverse=True)
     return [s for s, _ in usdt[:TOP_N_SYMBOLS]]
-
 
 def calculate_net_flow(symbol: str):
     trades = client.trades(symbol=symbol, limit=TRADES_LIMIT)
@@ -54,16 +53,21 @@ def calculate_net_flow(symbol: str):
             buy += val
     return buy - sell, buy, sell
 
-
 def run_once():
-    symbols = get_top_symbols()
+    print("📡 بدء فحص تدفق السيولة (Flow) عبر الصفقات...")
+    try:
+        symbols = get_top_symbols()
+    except Exception as e:
+        print(f"❌ فشل جلب العملات: {e}")
+        return
+
     results = {}
     for sym in symbols:
         try:
             results[sym] = calculate_net_flow(sym)
         except Exception as e:
             print(f"خطأ {sym}: {e}")
-        time.sleep(0.05)
+        time.sleep(0.2) # زيادة التأخير قليلاً لتجنب حظر Binance
 
     sorted_res = sorted(results.items(), key=lambda x: abs(x[1][0]), reverse=True)
     sent = 0
@@ -78,6 +82,7 @@ def run_once():
     ts = datetime.utcnow().strftime("%H:%M UTC")
     top_in = [f"• {s}: `{n:+,.0f}`" for s, (n, _, _) in sorted_res[:3] if n > 0]
     top_out = [f"• {s}: `{n:+,.0f}`" for s, (n, _, _) in sorted_res[-3:] if n < 0]
+    
     if top_in or top_out:
         report = (
             f"📊 *تقرير سريع* — `{ts}`\n\n"
@@ -86,7 +91,6 @@ def run_once():
         )
         send_message(report)
     print("✅ انتهى التشغيل.")
-
 
 if __name__ == "__main__":
     run_once()

@@ -10,14 +10,14 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 
-BOT_NAME = "On Chain"
+# 🔴 اسم البوت باللغة العربية
+BOT_NAME = "أون تشين"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/1.2"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/5.0"})
 
 def send_telegram(message):
-    if not BOT_TOKEN or not CHAT_IDS: 
-        return False
+    if not BOT_TOKEN or not CHAT_IDS: return False
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     success = False
     for chat_id in CHAT_IDS:
@@ -34,79 +34,90 @@ def send_telegram(message):
     return success
 
 def format_money(amount):
-    if abs(amount) >= 1_000_000_000: return f"${amount/1_000_000_000:.2f}B"
-    if abs(amount) >= 1_000_000: return f"${amount/1_000_000:.2f}M"
-    if abs(amount) >= 1_000: return f"${amount/1_000:.1f}K"
-    return f"${amount:.2f}"
+    if abs(amount) >= 1_000_000_000: return f"{amount/1_000_000_000:.2f} مليار دولار"
+    if abs(amount) >= 1_000_000: return f"{amount/1_000_000:.2f} مليون دولار"
+    if abs(amount) >= 1_000: return f"{amount/1_000:.1f} ألف دولار"
+    return f"{amount:.2f} دولار"
+
+def get_latest(kc, chart_id):
+    try:
+        data = kc.latest(chart_id)
+        if isinstance(data, dict):
+            return data
+        return {}
+    except Exception as e:
+        print(f"⚠️ فشل جلب {chart_id}: {e}")
+        return {}
 
 def main():
-    print(f"⛓️ بدء {BOT_NAME}...")
-    
+    print(f"⛓️ بدء بوت {BOT_NAME}...")
     if not KOTE_API_KEY:
-        print("❌ خطأ: مفتاح KOTE_API_KEY غير موجود.")
+        print("❌ مفتاح KOTE_API_KEY غير موجود.")
         return
 
     try:
         kc = KoteCharts(api_key=KOTE_API_KEY)
         
-        print("🔄 جاري جلب بيانات Exchange Netflow للبيتكوين...")
-        netflow_data = kc.latest("exchange-netflow")
+        # جلب المؤشرات الثلاثة
+        netflow_data = get_latest(kc, "exchange-netflow")
+        reserve_data = get_latest(kc, "exchange-reserve")
+        whale_score_data = get_latest(kc, "whale-accumulation-score")
         
-        # 🔴 طباعة البيانات الخام في السجل لنعرف شكلها بالضبط
-        print(f"🔍 البيانات الخام من الموقع: {netflow_data}")
+        # استخراج القيم
+        net_btc = float(netflow_data.get('exNetBtc', 0))
+        price_usd = float(netflow_data.get('usd', 0))
+        net_usd = net_btc * price_usd
         
-        netflow_value = 0.0
+        reserve_btc = float(reserve_data.get('reserve', reserve_data.get('exReserveBtc', 0)))
         
-        # 🔴 محاولة استخراج الرقم بأي طريقة ممكنة
-        try:
-            if isinstance(netflow_data, dict):
-                # نبحث عن أي مفتاح يحتوي على رقم
-                for k, v in netflow_data.items():
-                    if isinstance(v, (int, float)):
-                        netflow_value = float(v)
-                        print(f"✅ تم العثور على القيمة في المفتاح: {k}")
-                        break
-            elif isinstance(netflow_data, list) and len(netflow_data) > 0:
-                item = netflow_data[-1] # نأخذ آخر عنصر
-                if isinstance(item, dict):
-                    for k, v in item.items():
-                        if isinstance(v, (int, float)):
-                            netflow_value = float(v)
-                            print(f"✅ تم العثور على القيمة في المفتاح: {k}")
-                            break
-                else:
-                    netflow_value = float(item)
-            else:
-                netflow_value = float(netflow_data)
-        except Exception as e:
-            print(f"⚠️ تحذير أثناء استخراج الرقم: {e}")
-            netflow_value = 0.0
+        whale_score = float(whale_score_data.get('score', whale_score_data.get('value', 0)))
         
-        # تحديد الحالة بدقة
-        if netflow_value < 0:
-            status = "تجميع (Accumulation)"
-            icon = "🟢"
-        elif netflow_value > 0:
-            status = "توزيع (Distribution)"
-            icon = "🔴"
+        # تحديد حالة التدفق
+        if net_btc < 0:
+            flow_status = "تجميع (سحب من المنصات)"
+            flow_icon = "🟢"
+        elif net_btc > 0:
+            flow_status = "توزيع (إيداع في المنصات)"
+            flow_icon = "🔴"
         else:
-            status = "محايد / لا توجد بيانات كافية"
-            icon = "⚪"
+            flow_status = "محايد"
+            flow_icon = "⚪"
         
-        now = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+        # تحديد حالة الحيتان
+        if whale_score >= 70:
+            whale_status = "تجميع قوي جداً"
+            whale_icon = "🐋🟢"
+        elif whale_score >= 50:
+            whale_status = "تجميع متوسط"
+            whale_icon = "🐋🟡"
+        else:
+            whale_status = "توزيع / حياد"
+            whale_icon = "🐋🔴"
         
+        now = datetime.utcnow().strftime("%Y-%m-%d %H:%M بتوقيت جرينتش")
+        
+        # 🔴 رسالة عربية بالكامل
         msg = (
-            f"🤖 <b>{BOT_NAME}</b>\n"
+            f"🤖 <b>بوت {BOT_NAME}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"🪙 <b>العملة:</b> BTC (البيتكوين)\n"
+            f"🪙 <b>العملة:</b> البيتكوين (BTC)\n"
+            f"💵 <b>السعر الحالي:</b> {format_money(price_usd)}\n"
             f"🕒 <b>الوقت:</b> {now}\n\n"
-            f"{icon} <b>الحالة:</b> {status}\n"
-            f"💵 <b>تدفق المنصات (Netflow):</b> {format_money(netflow_value)}\n\n"
-            f"<i>التيار السلبي يعني خروج العملات من المنصات (تجميع). التيار الموجب يعني دخولها (بيع).</i>"
+            f"📊 <b>المؤشر الأول: تدفق المنصات</b>\n"
+            f" • الحالة: {flow_icon} <b>{flow_status}</b>\n"
+            f" • صافي التدفق: <b>{net_btc:,.2f} بيتكوين</b>\n"
+            f" • القيمة: <b>{format_money(net_usd)}</b>\n\n"
+            f"🏦 <b>المؤشر الثاني: احتياطي المنصات</b>\n"
+            f" • الكمية المحتجزة: <b>{reserve_btc:,.2f} بيتكوين</b>\n"
+            f" • القيمة: <b>{format_money(reserve_btc * price_usd)}</b>\n\n"
+            f"🐋 <b>المؤشر الثالث: تجميع الحيتان</b>\n"
+            f" • الحالة: {whale_icon} <b>{whale_status}</b>\n"
+            f" • درجة التجميع: <b>{whale_score:.1f} من 100</b>\n\n"
+            f"<i>ملاحظة: التدفق السلبي والاحتياطي المنخفض يشيران إلى تجميع قوي من قبل الحيتان.</i>"
         )
         
         if send_telegram(msg):
-            print("🎉 تم إرسال تقرير البلوكتشين بنجاح.")
+            print("🎉 تم إرسال التقرير العربي بنجاح.")
             
     except Exception as e:
         print(f"❌ خطأ عام: {e}")

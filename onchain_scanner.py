@@ -13,7 +13,7 @@ KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 BOT_NAME = "أون تشين"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/6.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/7.0"})
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return False
@@ -41,8 +41,7 @@ def format_money(amount):
 def get_latest(kc, chart_id):
     try:
         data = kc.latest(chart_id)
-        if isinstance(data, dict):
-            return data
+        if isinstance(data, dict): return data
         return {}
     except Exception as e:
         print(f"⚠️ فشل جلب {chart_id}: {e}")
@@ -59,43 +58,31 @@ def main():
         
         netflow_data = get_latest(kc, "exchange-netflow")
         reserve_data = get_latest(kc, "exchange-reserve")
-        whale_score_data = get_latest(kc, "whale-accumulation-score")
+        whale_data = get_latest(kc, "whale-accumulation-score") # يحتوي على أرصدة المحافظ
         
-        # 🔴 طباعة البيانات الخام لمؤشر الحيتان لكي نرى المفاتيح
-        print(f"🔍 بيانات الحيتان الخام: {whale_score_data}")
-        
+        # استخراج القيم
         net_btc = float(netflow_data.get('exNetBtc', 0))
         price_usd = float(netflow_data.get('usd', 0))
         net_usd = net_btc * price_usd
         
         reserve_btc = float(reserve_data.get('reserve', reserve_data.get('exReserveBtc', 0)))
         
-        # 🔴 محاولة ذكية لاستخراج النقاط من أي مفتاح موجود
-        whale_score = 0.0
-        if whale_score_data:
-            for key, val in whale_score_data.items():
-                if isinstance(val, (int, float)) and "score" not in key and "usd" not in key and "price" not in key:
-                    # غالباً القيمة الرقمية هي النقاط
-                    whale_score = float(val)
-                    print(f"✅ تم العثور على النقاط في المفتاح: {key} = {whale_score}")
-                    break
+        # 🔴 استخراج أرصدة الحيتان الفعلية
+        btc_10k_plus = float(whale_data.get('btc10kPlus', 0))     # حيتان عملاقة
+        btc_1k_to_10k = float(whale_data.get('btc1kTo10k', 0))    # حيتان كبيرة
+        btc_100_to_1k = float(whale_data.get('btc100To1k', 0))    # أسماك القرش
         
-        # منطق الحالة
+        # حساب إجمالي الأموال الذكية
+        smart_money_btc = btc_10k_plus + btc_1k_to_10k + btc_100_to_1k
+        smart_money_usd = smart_money_btc * price_usd
+        
+        # منطق التدفق
         if net_btc < 0:
             flow_status, flow_icon = "تجميع (سحب من المنصات)", "🟢"
         elif net_btc > 0:
             flow_status, flow_icon = "توزيع (إيداع في المنصات)", "🔴"
         else:
             flow_status, flow_icon = "محايد", "⚪"
-        
-        if whale_score >= 70:
-            whale_status, whale_icon = "تجميع قوي جداً", "🐋🟢"
-        elif whale_score >= 50:
-            whale_status, whale_icon = "تجميع متوسط", "🐋🟡"
-        elif whale_score > 0:
-            whale_status, whale_icon = "توزيع / حياد", "🐋🔴"
-        else:
-            whale_status, whale_icon = "بيانات غير متوفرة", "🐋⚪"
         
         now = datetime.utcnow().strftime("%Y-%m-%d %H:%M بتوقيت جرينتش")
         
@@ -112,10 +99,12 @@ def main():
             f"🏦 <b>المؤشر الثاني: احتياطي المنصات</b>\n"
             f" • الكمية المحتجزة: <b>{reserve_btc:,.2f} بيتكوين</b>\n"
             f" • القيمة: <b>{format_money(reserve_btc * price_usd)}</b>\n\n"
-            f"🐋 <b>المؤشر الثالث: تجميع الحيتان</b>\n"
-            f" • الحالة: {whale_icon} <b>{whale_status}</b>\n"
-            f" • درجة التجميع: <b>{whale_score:.1f} من 100</b>\n\n"
-            f"<i>ملاحظة: التدفق السلبي والاحتياطي المنخفض يشيران إلى تجميع قوي من قبل الحيتان.</i>"
+            f"🐋 <b>المؤشر الثالث: أرصدة الأموال الذكية</b>\n"
+            f" • 🐋 <b>حيتان عملاقة (+10k):</b> {btc_10k_plus:,.0f} BTC\n"
+            f" • 🐋 <b>حيتان كبيرة (1k-10k):</b> {btc_1k_to_10k:,.0f} BTC\n"
+            f" • 🦈 <b>أسماك قرش (100-1k):</b> {btc_100_to_1k:,.0f} BTC\n"
+            f" 💰 <b>الإجمالي:</b> {smart_money_btc:,.0f} BTC ({format_money(smart_money_usd)})\n\n"
+            f"<i>تراكم الأرصدة في محافظ الحيتان يدل على تجميع قوي وثقة في المستقبل.</i>"
         )
         
         if send_telegram(msg):

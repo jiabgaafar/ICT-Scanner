@@ -4,23 +4,19 @@ import requests
 from datetime import datetime
 from kotecharts import KoteCharts
 
-# 🔴 قراءة الإعدادات من GitHub Secrets
+# 🔴 قراءة الإعدادات
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
-
-# 🔴 مفتاح KoteCharts
 KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 
-# 🔴 اسم البوت
 BOT_NAME = "On Chain"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/1.1"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/1.2"})
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: 
-        print("⚠️ تنبيه: BOT_TOKEN أو CHAT_ID غير موجود.")
         return False
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     success = False
@@ -32,9 +28,8 @@ def send_telegram(message):
                 time.sleep(res.json().get("parameters", {}).get("retry_after", 5))
                 session.post(url, json=payload, timeout=15)
             success = True
-            print(f"✅ تم الإرسال إلى: {chat_id}")
         except Exception as e:
-            print(f"❌ فشل الإرسال إلى {chat_id}: {e}")
+            print(f"❌ فشل الإرسال: {e}")
         time.sleep(1.5)
     return success
 
@@ -42,7 +37,7 @@ def format_money(amount):
     if abs(amount) >= 1_000_000_000: return f"${amount/1_000_000_000:.2f}B"
     if abs(amount) >= 1_000_000: return f"${amount/1_000_000:.2f}M"
     if abs(amount) >= 1_000: return f"${amount/1_000:.1f}K"
-    return f"${amount:.0f}"
+    return f"${amount:.2f}"
 
 def main():
     print(f"⛓️ بدء {BOT_NAME}...")
@@ -57,32 +52,49 @@ def main():
         print("🔄 جاري جلب بيانات Exchange Netflow للبيتكوين...")
         netflow_data = kc.latest("exchange-netflow")
         
-        # 🔴 استخراج القيمة بأمان (تجاهل الأخطاء إن كانت البيانات قاموس)
+        # 🔴 طباعة البيانات الخام في السجل لنعرف شكلها بالضبط
+        print(f"🔍 البيانات الخام من الموقع: {netflow_data}")
+        
         netflow_value = 0.0
+        
+        # 🔴 محاولة استخراج الرقم بأي طريقة ممكنة
         try:
             if isinstance(netflow_data, dict):
-                netflow_value = float(netflow_data.get('value', netflow_data.get('netflow', 0)))
+                # نبحث عن أي مفتاح يحتوي على رقم
+                for k, v in netflow_data.items():
+                    if isinstance(v, (int, float)):
+                        netflow_value = float(v)
+                        print(f"✅ تم العثور على القيمة في المفتاح: {k}")
+                        break
             elif isinstance(netflow_data, list) and len(netflow_data) > 0:
-                item = netflow_data[0]
+                item = netflow_data[-1] # نأخذ آخر عنصر
                 if isinstance(item, dict):
-                    netflow_value = float(item.get('value', item.get('netflow', 0)))
+                    for k, v in item.items():
+                        if isinstance(v, (int, float)):
+                            netflow_value = float(v)
+                            print(f"✅ تم العثور على القيمة في المفتاح: {k}")
+                            break
                 else:
                     netflow_value = float(item)
-            elif hasattr(netflow_data, 'value'):
-                netflow_value = float(netflow_data.value)
             else:
                 netflow_value = float(netflow_data)
         except Exception as e:
-            print(f"⚠️ تحذير: لم يتم استخراج الرقم بشكل مباشر، سيتم تعيينه صفر. ({e})")
+            print(f"⚠️ تحذير أثناء استخراج الرقم: {e}")
             netflow_value = 0.0
         
-        # تحديد الحالة
-        status = "تجميع (Accumulation)" if netflow_value < 0 else "توزيع (Distribution)"
-        icon = "🟢" if netflow_value < 0 else "🔴"
+        # تحديد الحالة بدقة
+        if netflow_value < 0:
+            status = "تجميع (Accumulation)"
+            icon = "🟢"
+        elif netflow_value > 0:
+            status = "توزيع (Distribution)"
+            icon = "🔴"
+        else:
+            status = "محايد / لا توجد بيانات كافية"
+            icon = "⚪"
         
         now = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
         
-        # 🔴 بناء الرسالة
         msg = (
             f"🤖 <b>{BOT_NAME}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
@@ -97,7 +109,7 @@ def main():
             print("🎉 تم إرسال تقرير البلوكتشين بنجاح.")
             
     except Exception as e:
-        print(f"❌ خطأ أثناء جلب البيانات: {e}")
+        print(f"❌ خطأ عام: {e}")
 
 if __name__ == "__main__":
     main()

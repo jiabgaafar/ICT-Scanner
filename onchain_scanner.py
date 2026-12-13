@@ -10,11 +10,10 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 
-# 🔴 اسم البوت باللغة العربية
 BOT_NAME = "أون تشين"
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/5.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainScanner/6.0"})
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS: return False
@@ -58,45 +57,48 @@ def main():
     try:
         kc = KoteCharts(api_key=KOTE_API_KEY)
         
-        # جلب المؤشرات الثلاثة
         netflow_data = get_latest(kc, "exchange-netflow")
         reserve_data = get_latest(kc, "exchange-reserve")
         whale_score_data = get_latest(kc, "whale-accumulation-score")
         
-        # استخراج القيم
+        # 🔴 طباعة البيانات الخام لمؤشر الحيتان لكي نرى المفاتيح
+        print(f"🔍 بيانات الحيتان الخام: {whale_score_data}")
+        
         net_btc = float(netflow_data.get('exNetBtc', 0))
         price_usd = float(netflow_data.get('usd', 0))
         net_usd = net_btc * price_usd
         
         reserve_btc = float(reserve_data.get('reserve', reserve_data.get('exReserveBtc', 0)))
         
-        whale_score = float(whale_score_data.get('score', whale_score_data.get('value', 0)))
+        # 🔴 محاولة ذكية لاستخراج النقاط من أي مفتاح موجود
+        whale_score = 0.0
+        if whale_score_data:
+            for key, val in whale_score_data.items():
+                if isinstance(val, (int, float)) and "score" not in key and "usd" not in key and "price" not in key:
+                    # غالباً القيمة الرقمية هي النقاط
+                    whale_score = float(val)
+                    print(f"✅ تم العثور على النقاط في المفتاح: {key} = {whale_score}")
+                    break
         
-        # تحديد حالة التدفق
+        # منطق الحالة
         if net_btc < 0:
-            flow_status = "تجميع (سحب من المنصات)"
-            flow_icon = "🟢"
+            flow_status, flow_icon = "تجميع (سحب من المنصات)", "🟢"
         elif net_btc > 0:
-            flow_status = "توزيع (إيداع في المنصات)"
-            flow_icon = "🔴"
+            flow_status, flow_icon = "توزيع (إيداع في المنصات)", "🔴"
         else:
-            flow_status = "محايد"
-            flow_icon = "⚪"
+            flow_status, flow_icon = "محايد", "⚪"
         
-        # تحديد حالة الحيتان
         if whale_score >= 70:
-            whale_status = "تجميع قوي جداً"
-            whale_icon = "🐋🟢"
+            whale_status, whale_icon = "تجميع قوي جداً", "🐋🟢"
         elif whale_score >= 50:
-            whale_status = "تجميع متوسط"
-            whale_icon = "🐋🟡"
+            whale_status, whale_icon = "تجميع متوسط", "🐋🟡"
+        elif whale_score > 0:
+            whale_status, whale_icon = "توزيع / حياد", "🐋🔴"
         else:
-            whale_status = "توزيع / حياد"
-            whale_icon = "🐋🔴"
+            whale_status, whale_icon = "بيانات غير متوفرة", "🐋⚪"
         
         now = datetime.utcnow().strftime("%Y-%m-%d %H:%M بتوقيت جرينتش")
         
-        # 🔴 رسالة عربية بالكامل
         msg = (
             f"🤖 <b>بوت {BOT_NAME}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"

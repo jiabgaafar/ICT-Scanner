@@ -23,10 +23,28 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
+      - name: Diagnostics (IP + Bybit connectivity)
+        env:
+          BYBIT_WORKER_URL: ${{ secrets.BYBIT_WORKER_URL }}
+        run: |
+          echo "=== Runner IP ==="
+          curl -s --max-time 10 https://ipinfo.io/json || true
+          echo
+          echo "=== Direct api.bybit.com ==="
+          curl -s -o /dev/null -w "HTTP %{http_code}\n" --max-time 10 "https://api.bybit.com/v5/market/tickers?category=linear" || true
+          echo "=== Direct api.bytick.com ==="
+          curl -s -o /dev/null -w "HTTP %{http_code}\n" --max-time 10 "https://api.bytick.com/v5/market/tickers?category=linear" || true
+          if [ -n "$BYBIT_WORKER_URL" ]; then
+            echo "=== Worker ==="
+            curl -s -o /dev/null -w "HTTP %{http_code}\n" --max-time 15 "$BYBIT_WORKER_URL/v5/market/tickers?category=linear" || true
+          fi
+
       - name: Run Bybit Sniper
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          BYBIT_WORKER_URL: ${{ secrets.BYBIT_WORKER_URL }}
+          PROXY_URL: ${{ secrets.PROXY_URL }}
         run: python bybit_sniper.py
 
       - name: Commit and Push Cache

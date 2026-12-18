@@ -1,0 +1,385 @@
+import os
+import time
+import json
+import requests
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
+
+CACHE_FILE = "momentum_cache.json"
+BINANCE_SPOT = "https://data-api.binance.vision"
+OKX_BASE = "https://www.okx.com"
+
+# ==========================================
+# ⚙️ المستوى 1: 24 ساعة (الزخم اليومي)
+# ==========================================
+MIN_24H_CHANGE = 10.0            # حركة 10%+ خلال 24س
+MIN_24H_VOLUME = 3_000_000       # سيولة 3M$+
+
+# ==========================================
+# ⚙️ المستوى 2: 5 دقائق (الإنذار المبكر)
+# ==========================================
+MIN_VOL_5M = 25_000
+MIN_CHANGE_5M = 0.8
+MIN_RVOL_5M = 1.5
+
+# ==========================================
+# ⚙️ المستوى 3: 15 دقيقة (التأكيد)
+# ==========================================
+MIN_VOL_15M = 40_000
+MIN_CHANGE_15M = 1.5
+MIN_RVOL_15M = 1.3
+MIN_24H_VOLUME_FOR_15M = 1_000_000
+
+# ==========================================
+# قوائم الاستبعاد
+# ==========================================
+STABLE_COINS = {
+    "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR",
+    "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
+}
+
+BLACKLIST_TOKENS = {
+    "NVDA", "TSLA", "GOOGL", "QQQB", "XAUT", "PAXG", "AAPL", "META", "AMZN"
+}
+
+session = requests.Session()
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/1.0"})
+
+
+def safe_get(url, params=None, timeout=10):
+    try:
+        res = session.get(url, params=params, timeout=timeout)
+        if res.status_code == 200:
+            return res.json()
+        return None
+    except:
+        return None
+
+
+def send_telegram(message):
+    if not BOT_TOKEN or not CHAT_IDS:
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    for cid in CHAT_IDS:
+        try:
+            session.post(
+                url,
+                json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
+                timeout=15
+            )
+        except:
+            pass
+        time.sleep(1.2)
+
+
+def format_money(amount):
+    if amount >= 1_000_000_000:
+        return f"${amount/1_000_000_000:.2f}B"
+    if amount >= 1_000_000:
+        return f"${amount/1_000_000:.2f}M"
+    if amount >= 1_000:
+        return f"${amount/1_000:.1f}K"
+    return f"${amount:.0f}"
+
+
+def format_price(price):
+    if price >= 100:
+        return f"{price:,.2f}"
+    elif price >= 1:
+        return f"{price:.4f}"
+    elif price >= 0.01:
+        return f"{price:.5f}"
+    elif price >= 0.0001:
+        return f"{price:.6f}"
+    return f"{price:.8f}"
+
+
+def load_cache():
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r") as f:
+                return json.load(f)
+        except:
+            return {}
+    return {}
+
+
+def save_cache(cache):
+    try:
+        with open(CACHE_FILE, "w") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except:
+        pass
+
+
+def get_oi_funding(symbol):
+    """جلب OI والتمويل من OKX"""
+    result = {"oi": "غير متوفر", "funding": "غير متوفر"}
+    try:
+        base = symbol.replace("USDT", "")
+        oi_data = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
+            "ccy": base, "period": "5m"
+        })
+        if oi_data and oi_data.get("data") and len(oi_data["data"]) >= 2:
+            data = oi_data["data"]
+            new_oi = float(data[0][1])
+            old_oi = float(data[1][1])
+            if old_oi > 0:
+                chg = ((new_oi - old_oi) / old_oi) * 100
+                result["oi"] = f"{new_oi:,.0f} ({chg:+.2f}%)"
+    except:
+        pass
+
+    try:
+        inst_id = f"{symbol.replace('USDT', '')}-USDT-SWAP"
+        fr_data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id})
+        if fr_data and fr_data.get("data") and len(fr_data["data"]) > 0:
+            fr = float(fr_data["data"][0]["fundingRate"]) * 100
+            result["funding"] = f"{fr:+.4f}%"
+    except:
+        pass
+
+    return result
+
+
+def get_klines(symbol, interval, limit=20):
+    time.sleep(0.05)
+    try:
+        data = safe_get(f"{BINANCE_SPOT}/api/v3/klines", {
+            "symbol": symbol, "interval": interval, "limit": limit
+        })
+        if data:
+            return data
+    except:
+        pass
+    return None
+
+
+def scan_symbol(symbol, ticker_info, cache, now):
+    """فحص ثلاثة مستويات: 24h + 5m + 15m"""
+    alerts = []
+    try:
+        price = float(ticker_info.get("lastPrice", 0))
+        change_24h = float(ticker_info.get("priceChangePercent", 0))
+        vol_24h = float(ticker_info.get("quoteVolume", 0))
+
+        if price <= 0 or vol_24h < MIN_24H_VOLUME_FOR_15M:
+            return alerts
+
+        # ==========================================
+        # 🔥 المستوى 1: 24 ساعة (الزخم اليومي)
+        # ==========================================
+        if abs(change_24h) >= MIN_24H_CHANGE and vol_24h >= MIN_24H_VOLUME:
+            fp_key = f"24h_{symbol}"
+            last_sent = cache.get(fp_key, 0)
+            # كل ساعة كحد أقصى لكل عملة (حتى لا يزعج)
+            if now - last_sent > 3600:
+                alert_type = "BUY" if change_24h > 0 else "SELL"
+                alerts.append({
+                    "level": "24h",
+                    "sym": symbol,
+                    "type": alert_type,
+                    "price": price,
+                    "change": change_24h,
+                    "volume": vol_24h,
+                    "fp": fp_key
+                })
+
+        # جلب شموع 5m و 15m
+        k5 = get_klines(symbol, "5m", 20)
+        k15 = get_klines(symbol, "15m", 20)
+
+        # ==========================================
+        # ⚠️ المستوى 2: 5 دقائق (الإنذار المبكر)
+        # ==========================================
+        if k5 and len(k5) >= 2:
+            c5 = k5[-2]  # الشمعة المغلقة الأخيرة
+            o5 = float(c5[1])
+            cl5 = float(c5[4])
+            v5 = float(c5[7])
+            chg5 = ((cl5 - o5) / o5) * 100 if o5 > 0 else 0
+
+            prev5 = k5[:-2]
+            avg_v5 = sum(float(x[7]) for x in prev5) / len(prev5) if prev5 else 0
+            rvol5 = v5 / avg_v5 if avg_v5 > 0 else 0
+
+            if v5 >= MIN_VOL_5M and abs(chg5) >= MIN_CHANGE_5M and rvol5 >= MIN_RVOL_5M:
+                fp_key = f"5m_{symbol}_{c5[0]}"
+                if fp_key not in cache:
+                    alert_type = "BUY" if chg5 > 0 else "SELL"
+                    alerts.append({
+                        "level": "5m",
+                        "sym": symbol,
+                        "type": alert_type,
+                        "price": cl5,
+                        "change": chg5,
+                        "volume": v5,
+                        "rvol": rvol5,
+                        "trd": int(c5[8]),
+                        "fp": fp_key
+                    })
+
+        # ==========================================
+        # ✅ المستوى 3: 15 دقيقة (التأكيد)
+        # ==========================================
+        if k15 and len(k15) >= 2:
+            c15 = k15[-2]
+            o15 = float(c15[1])
+            cl15 = float(c15[4])
+            v15 = float(c15[7])
+            chg15 = ((cl15 - o15) / o15) * 100 if o15 > 0 else 0
+
+            prev15 = k15[:-2]
+            avg_v15 = sum(float(x[7]) for x in prev15) / len(prev15) if prev15 else 0
+            rvol15 = v15 / avg_v15 if avg_v15 > 0 else 0
+
+            if v15 >= MIN_VOL_15M and abs(chg15) >= MIN_CHANGE_15M and rvol15 >= MIN_RVOL_15M:
+                fp_key = f"15m_{symbol}_{c15[0]}"
+                if fp_key not in cache:
+                    alert_type = "BUY" if chg15 > 0 else "SELL"
+                    alerts.append({
+                        "level": "15m",
+                        "sym": symbol,
+                        "type": alert_type,
+                        "price": cl15,
+                        "change": chg15,
+                        "volume": v15,
+                        "rvol": rvol15,
+                        "trd": int(c15[8]),
+                        "vol_24h": vol_24h,
+                        "change_24h": change_24h,
+                        "fp": fp_key
+                    })
+
+    except:
+        pass
+    return alerts
+
+
+def main():
+    print("🔥 بدء رادار الزخم (Momentum Radar) — 24h + 5m + 15m...")
+    cache = load_cache()
+    now = time.time()
+
+    # جلب جميع العملات
+    tickers = safe_get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
+    if not tickers:
+        print("❌ فشل جلب قائمة الرموز.")
+        return
+
+    valid = []
+    for t in tickers:
+        sym = t.get("symbol", "")
+        if not sym.endswith("USDT"):
+            continue
+        base = sym.replace("USDT", "")
+        if base in STABLE_COINS:
+            continue
+        if base in BLACKLIST_TOKENS:
+            continue
+        try:
+            vol = float(t.get("quoteVolume", 0))
+            if vol < MIN_24H_VOLUME_FOR_15M:
+                continue
+            valid.append({"symbol": sym, "info": t})
+        except:
+            continue
+
+    valid.sort(key=lambda x: float(x["info"].get("quoteVolume", 0)), reverse=True)
+    print(f"🔍 جاري فحص {len(valid)} عملة...")
+
+    all_alerts = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futures = {
+            ex.submit(scan_symbol, v["symbol"], v["info"], cache, now): v["symbol"]
+            for v in valid
+        }
+        for fut in as_completed(futures):
+            res = fut.result()
+            if res:
+                all_alerts.extend(res)
+
+    # ترتيب: 24h أولاً (أهم)، ثم 5m، ثم 15m
+    level_order = {"24h": 0, "5m": 1, "15m": 2}
+    all_alerts.sort(key=lambda x: level_order.get(x["level"], 3))
+
+    alerts_sent = 0
+    for r in all_alerts:
+        if r["fp"] in cache:
+            continue
+
+        sym_clean = r["sym"].replace("USDT", "")
+
+        # ===== 🔥 رسالة 24h =====
+        if r["level"] == "24h":
+            icon = "🔥" if r["type"] == "BUY" else "💀"
+            title = "صعود يومي قوي" if r["type"] == "BUY" else "هبوط يومي قوي"
+            deriv = get_oi_funding(r["sym"])
+            msg = (
+                f"{icon} <b>{title} (24س) • #{sym_clean}USDT</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📊 <b>التغير (24س):</b> <b>{r['change']:+.2f}%</b>\n"
+                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+                f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
+                f"🏦 <b>OI:</b> {deriv['oi']}\n"
+                f"💸 <b>Funding:</b> {deriv['funding']}\n"
+                f"💡 <i>عملة في زخم قوي — للمراقبة</i>"
+            )
+
+        # ===== ⚠️ رسالة 5m =====
+        elif r["level"] == "5m":
+            icon = "⚠️"
+            title = f"إنذار مبكر ({r['type']})"
+            msg = (
+                f"{icon} <b>{title} • #{sym_clean}USDT</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⚡ <b>فريم 5د</b>\n"
+                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+                f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
+                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+                f"💰 <b>السيولة:</b> {format_money(r['volume'])}\n"
+                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+                f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
+            )
+
+        # ===== ✅ رسالة 15m =====
+        else:
+            icon = "🚀" if r["type"] == "BUY" else "🩸"
+            title = "اختراق صعودي مؤكد" if r["type"] == "BUY" else "كسر هبوطي مؤكد"
+            deriv = get_oi_funding(r["sym"])
+            msg = (
+                f"{icon} <b>{title} • #{sym_clean}USDT</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"✅ <b>فريم 15د (مؤكد)</b>\n"
+                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+                f"📊 <b>التغير (15د):</b> <b>{r['change']:+.2f}%</b>\n"
+                f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}%\n"
+                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+                f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
+                f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"
+                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+                f"🏦 <b>OI:</b> {deriv['oi']}\n"
+                f"💸 <b>Funding:</b> {deriv['funding']}"
+            )
+
+        send_telegram(msg)
+        cache[r["fp"]] = now
+        alerts_sent += 1
+        time.sleep(2)
+
+    save_cache(cache)
+
+    if alerts_sent == 0:
+        print("ℹ️ لا توجد عملات مطابقة للشروط حالياً.")
+        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_telegram("✅ <b>رادار الزخم يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
+
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات.")
+
+
+if __name__ == "__main__":
+    main()

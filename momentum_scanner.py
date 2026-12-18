@@ -29,10 +29,7 @@ MIN_CHANGE_15M = 1.5
 MIN_RVOL_15M = 1.3
 MIN_24H_VOLUME_FOR_15M = 1_000_000
 
-# 🔴 حد أقصى للتنبيهات في كل دورة (يمنع الفيضان)
-MAX_ALERTS_PER_RUN = 10
-
-# 🔴 العملات الكبرى - تحتاج شروط مضاعفة
+# 🔴 العملات الكبرى - شروط مضاعفة
 TOP_COINS = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "TRX", "AVAX", "DOT",
     "MATIC", "LINK", "LTC", "BCH", "SHIB", "PEPE", "UNI", "ATOM", "XLM", "ETC",
@@ -42,7 +39,7 @@ TOP_COINS = {
     "ZEC", "DASH", "XMR", "EOS", "NEO", "QTUM", "IOTA", "ONT", "ZIL", "ICX",
     "CRO", "FTM", "SAND", "MANA", "AXS", "GALA", "CHZ", "ENJ", "BAT", "ZRX",
 }
-TOP_COIN_MULT = 2.0  # 🔴 مضاعف الشروط للعملات الكبرى (يجب أن يكون 2x أقوى)
+TOP_COIN_MULT = 2.0
 
 # ==========================================
 # قوائم الاستبعاد
@@ -52,60 +49,46 @@ STABLE_COINS = {
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
 }
 
-# 🔴 قائمة موسعة لأسهم xStocks على Binance (بعد إضافة CRCL, CRWV, BNC, CBRS, LITE)
 KNOWN_STOCKS_AND_ETFS = {
-    # Tech Mega Caps
     "TSLA", "AAPL", "NVDA", "MSFT", "META", "GOOGL", "GOOG", "AMZN", "NFLX",
     "AMD", "INTC", "AVGO", "QCOM", "TSM", "ORCL", "CRM", "ADBE", "CSCO",
     "IBM", "NOW", "SNOW", "PLTR", "AI", "SMCI", "ARM", "CRWD", "ZS", "DDOG",
     "NET", "MDB", "PANW", "FTNT", "OKTA", "TEAM", "WDAY", "ADSK", "CDNS",
     "SNPS", "MRVL", "MCHP", "TXN", "ADI", "NXPI", "ON", "LRCX", "AMAT",
     "KLAC", "ASML", "MU", "MUU", "SNDK", "AXTI", "WDC", "STX",
-    # Crypto-related
     "COIN", "MSTR", "HOOD", "SOFI", "PYPL", "MARA", "RIOT", "CLSK", "CIFR",
     "BTBT", "CORZ", "HUT", "IREN", "GLXY", "CRCL", "CRWV",
-    # Finance
     "V", "MA", "JPM", "BAC", "WFC", "GS", "MS", "C", "BRK", "AXP", "BLK",
     "SCHW", "COF", "USB", "PNC", "TFC", "MTB", "FITB", "KEY", "RF", "CFG",
     "HBAN", "ZION", "CMA", "FRC", "SIVB", "WAL", "PACW",
-    # Healthcare / Bio
     "MRNA", "PFE", "JNJ", "LLY", "UNH", "ABBV", "GILD", "BIIB", "REGN", "VRTX",
     "AMGN", "BMY", "MRK", "AZN", "NVO", "SNY", "GSK", "NVS", "ROG",
     "ISRG", "DXCM", "ILMN", "CRSP", "NTLA", "EDIT", "BEAM", "SRPT", "BMRN",
     "ALNY", "BIO", "TECH", "TMO", "DHR", "A", "WAT", "BDX", "BSX", "MDT",
     "SYK", "ZBH", "EW", "BAX", "IQV", "LH", "DGX", "CRL", "MTD",
-    # Consumer
     "WMT", "TGT", "HD", "LOW", "COST", "NKE", "SBUX", "MCD", "KO", "PEP",
-    "DIS", "CMCSA", "NFLX", "ABNB", "UBER", "LYFT", "DASH", "BKNG", "EXPE",
+    "DIS", "CMCSA", "ABNB", "UBER", "LYFT", "DASH", "BKNG", "EXPE",
     "MAR", "HLT", "H", "WH", "CHH", "IHG",
     "PG", "CL", "CLX", "KMB", "SPTN", "USFD", "SYY", "ADM", "TSN", "HRL",
     "GIS", "K", "KHC", "CAG", "CPB", "SJM", "INGR", "FLO",
-    # Auto / EV
     "F", "GM", "RIVN", "LCID", "NIO", "XPEV", "LI", "BYDDY", "STLA", "TM",
     "HMC", "RACE", "PII", "HOG",
-    # Energy / Industrial
     "XOM", "CVX", "COP", "NEE", "BA", "CAT", "DE", "GE", "MMM", "HON", "LMT",
     "RTX", "GD", "NOC", "TDG", "LHX", "HII", "UPS", "FDX", "UNP", "CSX",
     "NSC", "CP", "KSU", "CNI", "X", "CLF", "NUE", "STLD", "AA", "FCX",
     "RGLD", "NEM", "GOLD", "KGC", "AU", "ABX",
-    # Telecom
-    "T", "VZ", "TMUS", "S", "LUMN", "CMCSA", "CHTR", "DISH",
-    # ETFs
+    "T", "VZ", "TMUS", "S", "LUMN", "CHTR", "DISH",
     "SPY", "QQQ", "VOO", "VTI", "IWM", "DIA", "VEA", "VWO", "EEM", "XLF",
     "XLE", "XLK", "XLV", "XLI", "XLP", "XLY", "XLC", "XLU", "XLRE", "XLB",
     "TQQQ", "SQQQ", "SOXL", "SOXS", "SOXX", "ARKK", "ARKG", "ARKW", "ARKQ",
     "TLT", "HYG", "LQD", "UVXY", "VXX", "SVXY", "GLD", "SLV", "USO", "UNG",
-    # Chinese ADRs
-    "BABA", "JD", "PDD", "BIDU", "NIO", "TCOM", "NTES", "TME", "IQ", "DIDI",
-    "XPEV", "LI", "BILI", "FUTU", "TIGR", "YUMC", "TAL", "EDU", "NEW",
-    # Airlines / Travel
-    "AAL", "DAL", "UAL", "LUV", "ALK", "JBLU", "SAVE", "HA", "MAR", "HLT",
-    # Consumer / Retail
-    "AMZN", "W", "ETSY", "EBAY", "SHOP", "MELI", "SE", "CPNG", "BABA",
-    "WMT", "TGT", "COST", "KR", "SFM", "SPTN", "USFD",
-    # Other Notable
-    "BNC", "CBRS", "LITE", "CRCL", "CRWV", "MARSCOIN",
-    "SNXX", "SOXS", "SOXL", "NVDAB", "SNXXB", "SOXSB", "SOXLB",
+    "BABA", "JD", "PDD", "BIDU", "TCOM", "NTES", "TME", "IQ", "DIDI",
+    "BILI", "FUTU", "TIGR", "YUMC", "TAL", "EDU", "NEW",
+    "AAL", "DAL", "UAL", "LUV", "ALK", "JBLU", "SAVE", "HA",
+    "W", "ETSY", "EBAY", "SHOP", "MELI", "SE", "CPNG",
+    "KR", "SFM",
+    "BNC", "CBRS", "LITE", "MARSCOIN",
+    "SNXX", "NVDAB", "SNXXB", "SOXSB", "SOXLB",
     "MUB", "TQQQB", "SPYB", "QQQB", "HOODB", "COINB", "MSTRB",
 }
 
@@ -114,11 +97,10 @@ BLACKLIST_TOKENS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/4.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.0"})
 
 
 def is_stock_token(base):
-    """🔴 يكتشف أسهم xStocks بشكل موسع"""
     if base in KNOWN_STOCKS_AND_ETFS:
         return True
     if base.endswith("B") and base[:-1] in KNOWN_STOCKS_AND_ETFS:
@@ -127,7 +109,6 @@ def is_stock_token(base):
         prefix = base[:-1]
         if 2 <= len(prefix) <= 5 and prefix in KNOWN_STOCKS_AND_ETFS:
             return True
-    # استثناءات للعملات الرقمية الحقيقية التي تنتهي بـ B
     crypto_ending_b = {"BNB", "WB", "ARB", "MBOX", "BB", "BGB", "WOO", "B", "LAB"}
     if base in crypto_ending_b:
         return False
@@ -157,7 +138,7 @@ def send_telegram(message):
             )
         except:
             pass
-        time.sleep(1.2)
+        time.sleep(1)
 
 
 def format_money(amount):
@@ -214,6 +195,27 @@ def get_strength_icon(change_pct):
         elif abs_chg >= 20: return "💀💀", "قوية"
         elif abs_chg >= 15: return "💀", "متوسطة"
         else: return "📉", "عادية"
+
+
+def get_extreme_warning(change_24h):
+    """🚨 تحذير للحركات القصوى (> 30%)"""
+    abs_chg = abs(change_24h)
+    if abs_chg >= 30:
+        if change_24h > 0:
+            return (
+                "🚨 <b>⚠️ تحذير: صعود قصوى (+30%+) — خطر تصحيح عالٍ!</b>\n"
+                "⚠️ <i>قد تكون في قمة — لا تدخل متأخراً</i>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+            )
+        else:
+            return (
+                "🚨 <b>⚠️ تحذير: هبوط قصوى (-30%+) — خطر انهيار!</b>\n"
+                "⚠️ <i>لا تدخل Short — قد يكون قاع وارتداد</i>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+            )
+    elif abs_chg >= 20:
+        return "⚠️ <b>تنبيه: حركة قوية (20%+)</b>\n"
+    return ""
 
 
 def get_oi_funding(symbol):
@@ -299,7 +301,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
                 alerts.append({
                     "level": "24h", "sym": symbol, "type": alert_type,
                     "price": price, "change": change_24h, "volume": vol_24h,
-                    "fp": fp_key, "quality": abs(change_24h) / 10.0
+                    "fp": fp_key
                 })
 
         k5 = get_klines(symbol, "5m", 20)
@@ -323,7 +325,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
                         "level": "5m", "sym": symbol, "type": alert_type,
                         "price": cl5, "change": chg5, "volume": v5,
                         "rvol": rvol5, "trd": int(c5[8]), "fp": fp_key,
-                        "quality": rvol5  # جودة = RVOL
+                        "change_24h": change_24h  # 🔴 للتحذير
                     })
 
         # ===== ✅ المستوى 3: 15 دقيقة =====
@@ -345,7 +347,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
                         "price": cl15, "change": chg15, "volume": v15,
                         "rvol": rvol15, "trd": int(c15[8]),
                         "vol_24h": vol_24h, "change_24h": change_24h,
-                        "fp": fp_key, "quality": rvol15
+                        "fp": fp_key
                     })
 
     except:
@@ -353,8 +355,70 @@ def scan_symbol(symbol, ticker_info, cache, now):
     return alerts
 
 
+def build_alert_message(r):
+    """🔴 يبني رسالة الإشارة مع تحذير الحركات القصوى"""
+    sym_clean = r["sym"].replace("USDT", "")
+
+    # 🚨 تحذير الحركة القصوى (بناءً على 24س)
+    change_24h_context = r.get("change_24h", r.get("change", 0)) if r["level"] == "24h" else r.get("change_24h", 0)
+    warning = get_extreme_warning(change_24h_context)
+
+    if r["level"] == "24h":
+        strength_icon, strength_label = get_strength_icon(r["change"])
+        icon = "🔥" if r["type"] == "BUY" else "💀"
+        title = "صعود يومي قوي" if r["type"] == "BUY" else "هبوط يومي قوي"
+        deriv = get_oi_funding(r["sym"])
+        return (
+            f"{warning}"
+            f"{icon} <b>{title} (24س) • #{sym_clean}USDT</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📊 <b>التغير (24س):</b> <b>{r['change']:+.2f}%</b>\n"
+            f"{strength_icon} <b>القوة:</b> {strength_label}\n"
+            f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+            f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
+            f"🏦 <b>OI:</b> {deriv['oi']}\n"
+            f"💸 <b>Funding:</b> {deriv['funding']}\n"
+            f"💡 <i>عملة في زخم قوي — للمراقبة</i>"
+        )
+
+    elif r["level"] == "5m":
+        return (
+            f"{warning}"
+            f"⚠️ <b>إنذار مبكر ({r['type']}) • #{sym_clean}USDT</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"⚡ <b>فريم 5د</b>\n"
+            f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+            f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
+            f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+            f"💰 <b>السيولة:</b> {format_money(r['volume'])}\n"
+            f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+            f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
+        )
+
+    else:  # 15m
+        strength_icon, strength_label = get_strength_icon(r["change_24h"])
+        icon = "🚀" if r["type"] == "BUY" else "🩸"
+        title = "اختراق صعودي مؤكد" if r["type"] == "BUY" else "كسر هبوطي مؤكد"
+        deriv = get_oi_funding(r["sym"])
+        return (
+            f"{warning}"
+            f"{icon} <b>{title} • #{sym_clean}USDT</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"✅ <b>فريم 15د (مؤكد)</b>\n"
+            f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
+            f"📊 <b>التغير (15د):</b> <b>{r['change']:+.2f}%</b>\n"
+            f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}% {strength_icon}\n"
+            f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+            f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
+            f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"
+            f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+            f"🏦 <b>OI:</b> {deriv['oi']}\n"
+            f"💸 <b>Funding:</b> {deriv['funding']}"
+        )
+
+
 def main():
-    print("🔥 بدء رادار الزخم v4 (حد أقصى 10 إشارات)...")
+    print("🔥 بدء رادار الزخم v5 (إرسال فوري — بدون حد)...")
     cache = load_cache()
     now = time.time()
 
@@ -388,7 +452,10 @@ def main():
     valid.sort(key=lambda x: float(x["info"].get("quoteVolume", 0)), reverse=True)
     print(f"🔍 جاري فحص {len(valid)} عملة (استُبعد {skipped_stocks} سهم xStock)...")
 
-    all_alerts = []
+    alerts_sent = 0
+    total_found = 0
+
+    # 🔴 الإرسال الفوري — أول ما يظهر تنبيه، يُرسل مباشرة
     with ThreadPoolExecutor(max_workers=8) as ex:
         futures = {
             ex.submit(scan_symbol, v["symbol"], v["info"], cache, now): v["symbol"]
@@ -396,78 +463,19 @@ def main():
         }
         for fut in as_completed(futures):
             res = fut.result()
-            if res:
-                all_alerts.extend(res)
+            if not res:
+                continue
+            for r in res:
+                total_found += 1
+                if r["fp"] in cache:
+                    continue
 
-    # 🔴 ترتيب ذكي: 24h أولاً (الأهم)، ثم جودة عالية
-    level_priority = {"24h": 0, "15m": 1, "5m": 2}
-    all_alerts.sort(key=lambda x: (level_priority.get(x["level"], 3), -x.get("quality", 0)))
-
-    # 🔴 حد أقصى 10 إشارات
-    total_found = len(all_alerts)
-    all_alerts = all_alerts[:MAX_ALERTS_PER_RUN]
-
-    alerts_sent = 0
-    for r in all_alerts:
-        if r["fp"] in cache:
-            continue
-
-        sym_clean = r["sym"].replace("USDT", "")
-
-        if r["level"] == "24h":
-            strength_icon, strength_label = get_strength_icon(r["change"])
-            icon = "🔥" if r["type"] == "BUY" else "💀"
-            title = "صعود يومي قوي" if r["type"] == "BUY" else "هبوط يومي قوي"
-            deriv = get_oi_funding(r["sym"])
-            msg = (
-                f"{icon} <b>{title} (24س) • #{sym_clean}USDT</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"📊 <b>التغير (24س):</b> <b>{r['change']:+.2f}%</b>\n"
-                f"{strength_icon} <b>القوة:</b> {strength_label}\n"
-                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
-                f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
-                f"🏦 <b>OI:</b> {deriv['oi']}\n"
-                f"💸 <b>Funding:</b> {deriv['funding']}\n"
-                f"💡 <i>عملة في زخم قوي — للمراقبة</i>"
-            )
-        elif r["level"] == "5m":
-            icon = "⚠️"
-            title = f"إنذار مبكر ({r['type']})"
-            msg = (
-                f"{icon} <b>{title} • #{sym_clean}USDT</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"⚡ <b>فريم 5د</b>\n"
-                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
-                f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
-                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
-                f"💰 <b>السيولة:</b> {format_money(r['volume'])}\n"
-                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
-                f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
-            )
-        else:
-            strength_icon, strength_label = get_strength_icon(r["change_24h"])
-            icon = "🚀" if r["type"] == "BUY" else "🩸"
-            title = "اختراق صعودي مؤكد" if r["type"] == "BUY" else "كسر هبوطي مؤكد"
-            deriv = get_oi_funding(r["sym"])
-            msg = (
-                f"{icon} <b>{title} • #{sym_clean}USDT</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"✅ <b>فريم 15د (مؤكد)</b>\n"
-                f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
-                f"📊 <b>التغير (15د):</b> <b>{r['change']:+.2f}%</b>\n"
-                f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}% {strength_icon}\n"
-                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
-                f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
-                f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"
-                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
-                f"🏦 <b>OI:</b> {deriv['oi']}\n"
-                f"💸 <b>Funding:</b> {deriv['funding']}"
-            )
-
-        send_telegram(msg)
-        cache[r["fp"]] = now
-        alerts_sent += 1
-        time.sleep(2)
+                # 🔴 إرسال فوري بمجرد اكتشاف الإشارة
+                msg = build_alert_message(r)
+                send_telegram(msg)
+                cache[r["fp"]] = now
+                alerts_sent += 1
+                time.sleep(1.5)  # تأخير بسيط لمنع حظر تيليجرام
 
     save_cache(cache)
 
@@ -476,7 +484,7 @@ def main():
         if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
             send_telegram("✅ <b>رادار الزخم يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
 
-    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent}/{total_found} إشارات (استُبعد {skipped_stocks} سهم).")
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent}/{total_found} إشارة (استُبعد {skipped_stocks} سهم).")
 
 
 if __name__ == "__main__":

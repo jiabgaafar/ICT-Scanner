@@ -11,13 +11,14 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
 CACHE_FILE = "momentum_cache.json"
 BINANCE_SPOT = "https://data-api.binance.vision"
+BINANCE_FUTURES = "https://fapi.binance.com"
 OKX_BASE = "https://www.okx.com"
 
 # ==========================================
 # ⚙️ المستوى 1: 24 ساعة (الزخم اليومي)
 # ==========================================
 MIN_24H_CHANGE = 10.0            # حركة 10%+ خلال 24س
-MIN_24H_VOLUME = 3_000_000       # سيولة 3M$+
+MIN_24H_VOLUME = 2_000_000       # ✅ تم التخفيض من 3M إلى 2M (لالتقاط ZIL)
 
 # ==========================================
 # ⚙️ المستوى 2: 5 دقائق (الإنذار المبكر)
@@ -47,7 +48,7 @@ BLACKLIST_TOKENS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/1.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/2.0"})
 
 
 def safe_get(url, params=None, timeout=10):
@@ -116,11 +117,26 @@ def save_cache(cache):
         pass
 
 
+def get_strength_icon(change_pct):
+    """✅ تصنيف قوة الزخم حسب النسبة"""
+    abs_chg = abs(change_pct)
+    if abs_chg >= 30:
+        return "🚀🚀🚀", "قصوى"
+    elif abs_chg >= 20:
+        return "🚀🚀", "قوية"
+    elif abs_chg >= 15:
+        return "🚀", "متوسطة"
+    else:
+        return "📊", "عادية"
+
+
 def get_oi_funding(symbol):
-    """جلب OI والتمويل من OKX"""
+    """✅ جلب OI والتمويل من OKX ثم Binance (احتياطي)"""
     result = {"oi": "غير متوفر", "funding": "غير متوفر"}
+    base = symbol.replace("USDT", "")
+
+    # ===== محاولة OKX أولاً =====
     try:
-        base = symbol.replace("USDT", "")
         oi_data = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
             "ccy": base, "period": "5m"
         })
@@ -135,13 +151,37 @@ def get_oi_funding(symbol):
         pass
 
     try:
-        inst_id = f"{symbol.replace('USDT', '')}-USDT-SWAP"
+        inst_id = f"{base}-USDT-SWAP"
         fr_data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id})
         if fr_data and fr_data.get("data") and len(fr_data["data"]) > 0:
             fr = float(fr_data["data"][0]["fundingRate"]) * 100
             result["funding"] = f"{fr:+.4f}%"
     except:
         pass
+
+    # ===== ✅ احتياطي: Binance Futures إذا فشل OKX =====
+    if result["oi"] == "غير متوفر" or result["funding"] == "غير متوفر":
+        try:
+            # OI من Binance Futures
+            if result["oi"] == "غير متوفر":
+                oi_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {
+                    "symbol": symbol
+                })
+                if oi_res and "openInterest" in oi_res:
+                    oi_val = float(oi_res["openInterest"])
+                    if oi_val > 0:
+                        result["oi"] = f"{oi_val:,.0f}"
+
+            # Funding من Binance Futures
+            if result["funding"] == "غير متوفر":
+                fr_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {
+                    "symbol": symbol
+                })
+                if fr_res and "lastFundingRate" in fr_res:
+                    fr = float(fr_res["lastFundingRate"]) * 100
+                    result["funding"] = f"{fr:+.4f}%"
+        except:
+            pass
 
     return result
 
@@ -176,7 +216,6 @@ def scan_symbol(symbol, ticker_info, cache, now):
         if abs(change_24h) >= MIN_24H_CHANGE and vol_24h >= MIN_24H_VOLUME:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
-            # كل ساعة كحد أقصى لكل عملة (حتى لا يزعج)
             if now - last_sent > 3600:
                 alert_type = "BUY" if change_24h > 0 else "SELL"
                 alerts.append({
@@ -197,7 +236,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
         # ⚠️ المستوى 2: 5 دقائق (الإنذار المبكر)
         # ==========================================
         if k5 and len(k5) >= 2:
-            c5 = k5[-2]  # الشمعة المغلقة الأخيرة
+            c5 = k5[-2]
             o5 = float(c5[1])
             cl5 = float(c5[4])
             v5 = float(c5[7])
@@ -261,11 +300,10 @@ def scan_symbol(symbol, ticker_info, cache, now):
 
 
 def main():
-    print("🔥 بدء رادار الزخم (Momentum Radar) — 24h + 5m + 15m...")
+    print("🔥 بدء رادار الزخم (Momentum Radar v2) — 24h + 5m + 15m...")
     cache = load_cache()
     now = time.time()
 
-    # جلب جميع العملات
     tickers = safe_get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers:
         print("❌ فشل جلب قائمة الرموز.")
@@ -303,7 +341,6 @@ def main():
             if res:
                 all_alerts.extend(res)
 
-    # ترتيب: 24h أولاً (أهم)، ثم 5m، ثم 15m
     level_order = {"24h": 0, "5m": 1, "15m": 2}
     all_alerts.sort(key=lambda x: level_order.get(x["level"], 3))
 
@@ -316,6 +353,7 @@ def main():
 
         # ===== 🔥 رسالة 24h =====
         if r["level"] == "24h":
+            strength_icon, strength_label = get_strength_icon(r["change"])
             icon = "🔥" if r["type"] == "BUY" else "💀"
             title = "صعود يومي قوي" if r["type"] == "BUY" else "هبوط يومي قوي"
             deriv = get_oi_funding(r["sym"])
@@ -323,6 +361,7 @@ def main():
                 f"{icon} <b>{title} (24س) • #{sym_clean}USDT</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"📊 <b>التغير (24س):</b> <b>{r['change']:+.2f}%</b>\n"
+                f"{strength_icon} <b>القوة:</b> {strength_label}\n"
                 f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
                 f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
                 f"🏦 <b>OI:</b> {deriv['oi']}\n"
@@ -348,6 +387,7 @@ def main():
 
         # ===== ✅ رسالة 15m =====
         else:
+            strength_icon, strength_label = get_strength_icon(r["change_24h"])
             icon = "🚀" if r["type"] == "BUY" else "🩸"
             title = "اختراق صعودي مؤكد" if r["type"] == "BUY" else "كسر هبوطي مؤكد"
             deriv = get_oi_funding(r["sym"])
@@ -357,7 +397,7 @@ def main():
                 f"✅ <b>فريم 15د (مؤكد)</b>\n"
                 f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
                 f"📊 <b>التغير (15د):</b> <b>{r['change']:+.2f}%</b>\n"
-                f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}%\n"
+                f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}% {strength_icon}\n"
                 f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
                 f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
                 f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"

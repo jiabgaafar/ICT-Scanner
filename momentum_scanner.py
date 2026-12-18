@@ -15,25 +15,34 @@ BINANCE_FUTURES = "https://fapi.binance.com"
 OKX_BASE = "https://www.okx.com"
 
 # ==========================================
-# ⚙️ المستوى 1: 24 ساعة (الزخم اليومي)
+# ⚙️ الشروط الأساسية
 # ==========================================
 MIN_24H_CHANGE = 10.0
 MIN_24H_VOLUME = 2_000_000
 
-# ==========================================
-# ⚙️ المستوى 2: 5 دقائق (الإنذار المبكر)
-# ==========================================
 MIN_VOL_5M = 25_000
 MIN_CHANGE_5M = 0.8
 MIN_RVOL_5M = 1.5
 
-# ==========================================
-# ⚙️ المستوى 3: 15 دقيقة (التأكيد)
-# ==========================================
 MIN_VOL_15M = 40_000
 MIN_CHANGE_15M = 1.5
 MIN_RVOL_15M = 1.3
 MIN_24H_VOLUME_FOR_15M = 1_000_000
+
+# 🔴 حد أقصى للتنبيهات في كل دورة (يمنع الفيضان)
+MAX_ALERTS_PER_RUN = 10
+
+# 🔴 العملات الكبرى - تحتاج شروط مضاعفة
+TOP_COINS = {
+    "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "TRX", "AVAX", "DOT",
+    "MATIC", "LINK", "LTC", "BCH", "SHIB", "PEPE", "UNI", "ATOM", "XLM", "ETC",
+    "FIL", "APT", "ARB", "OP", "NEAR", "VET", "ICP", "IMX", "HBAR", "INJ",
+    "SUI", "SEI", "TIA", "STX", "RNDR", "RENDER", "WLD", "TON", "FET", "AAVE",
+    "MKR", "CRV", "LDO", "SNX", "COMP", "YFI", "SUSHI", "1INCH", "BAL", "KNC",
+    "ZEC", "DASH", "XMR", "EOS", "NEO", "QTUM", "IOTA", "ONT", "ZIL", "ICX",
+    "CRO", "FTM", "SAND", "MANA", "AXS", "GALA", "CHZ", "ENJ", "BAT", "ZRX",
+}
+TOP_COIN_MULT = 2.0  # 🔴 مضاعف الشروط للعملات الكبرى (يجب أن يكون 2x أقوى)
 
 # ==========================================
 # قوائم الاستبعاد
@@ -43,85 +52,85 @@ STABLE_COINS = {
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
 }
 
-# 🔴 أسهم أمريكية مرمّزة (xStocks على Binance) — تستخدم كـ "عملات" لكنها أسهم!
-# القاعدة: رمز السهم الأصلي + حرف "B" في النهاية
+# 🔴 قائمة موسعة لأسهم xStocks على Binance (بعد إضافة CRCL, CRWV, BNC, CBRS, LITE)
 KNOWN_STOCKS_AND_ETFS = {
-    # Mega Caps Tech
-    "TSLA", "AAPL", "NVDA", "MSFT", "META", "GOOGL", "AMZN", "NFLX", "AMD", "INTC",
-    "AVGO", "QCOM", "TSM", "ORCL", "CRM", "ADBE", "CSCO", "IBM", "NOW", "SNOW",
-    # Finance / Crypto
-    "COIN", "MSTR", "HOOD", "SOFI", "PYPL", "V", "MA", "JPM", "BAC", "WFC",
-    "GS", "MS", "C", "BRK", "AXP",
+    # Tech Mega Caps
+    "TSLA", "AAPL", "NVDA", "MSFT", "META", "GOOGL", "GOOG", "AMZN", "NFLX",
+    "AMD", "INTC", "AVGO", "QCOM", "TSM", "ORCL", "CRM", "ADBE", "CSCO",
+    "IBM", "NOW", "SNOW", "PLTR", "AI", "SMCI", "ARM", "CRWD", "ZS", "DDOG",
+    "NET", "MDB", "PANW", "FTNT", "OKTA", "TEAM", "WDAY", "ADSK", "CDNS",
+    "SNPS", "MRVL", "MCHP", "TXN", "ADI", "NXPI", "ON", "LRCX", "AMAT",
+    "KLAC", "ASML", "MU", "MUU", "SNDK", "AXTI", "WDC", "STX",
+    # Crypto-related
+    "COIN", "MSTR", "HOOD", "SOFI", "PYPL", "MARA", "RIOT", "CLSK", "CIFR",
+    "BTBT", "CORZ", "HUT", "IREN", "GLXY", "CRCL", "CRWV",
+    # Finance
+    "V", "MA", "JPM", "BAC", "WFC", "GS", "MS", "C", "BRK", "AXP", "BLK",
+    "SCHW", "COF", "USB", "PNC", "TFC", "MTB", "FITB", "KEY", "RF", "CFG",
+    "HBAN", "ZION", "CMA", "FRC", "SIVB", "WAL", "PACW",
     # Healthcare / Bio
     "MRNA", "PFE", "JNJ", "LLY", "UNH", "ABBV", "GILD", "BIIB", "REGN", "VRTX",
-    # Consumer / Retail
-    "WMT", "TGT", "HD", "LOW", "COST", "NKE", "SBUX", "MCD", "KO", "PEP", "DIS",
-    "ABNB", "UBER", "LYFT", "DASH",
+    "AMGN", "BMY", "MRK", "AZN", "NVO", "SNY", "GSK", "NVS", "ROG",
+    "ISRG", "DXCM", "ILMN", "CRSP", "NTLA", "EDIT", "BEAM", "SRPT", "BMRN",
+    "ALNY", "BIO", "TECH", "TMO", "DHR", "A", "WAT", "BDX", "BSX", "MDT",
+    "SYK", "ZBH", "EW", "BAX", "IQV", "LH", "DGX", "CRL", "MTD",
+    # Consumer
+    "WMT", "TGT", "HD", "LOW", "COST", "NKE", "SBUX", "MCD", "KO", "PEP",
+    "DIS", "CMCSA", "NFLX", "ABNB", "UBER", "LYFT", "DASH", "BKNG", "EXPE",
+    "MAR", "HLT", "H", "WH", "CHH", "IHG",
+    "PG", "CL", "CLX", "KMB", "SPTN", "USFD", "SYY", "ADM", "TSN", "HRL",
+    "GIS", "K", "KHC", "CAG", "CPB", "SJM", "INGR", "FLO",
+    # Auto / EV
+    "F", "GM", "RIVN", "LCID", "NIO", "XPEV", "LI", "BYDDY", "STLA", "TM",
+    "HMC", "RACE", "PII", "HOG",
     # Energy / Industrial
     "XOM", "CVX", "COP", "NEE", "BA", "CAT", "DE", "GE", "MMM", "HON", "LMT",
-    # Auto / EV
-    "RIVN", "LCID", "F", "GM", "NIO", "XPEV", "LI",
-    # AI / New Tech
-    "NBIS", "PLTR", "AI", "SMCI", "ARM", "CRWD", "ZS", "DDOG", "NET", "MDB",
-    # Semiconductors
-    "MU", "MUU", "SNDK", "AXTI", "LRCX", "AMAT", "KLAC", "ASML", "MRVL",
+    "RTX", "GD", "NOC", "TDG", "LHX", "HII", "UPS", "FDX", "UNP", "CSX",
+    "NSC", "CP", "KSU", "CNI", "X", "CLF", "NUE", "STLD", "AA", "FCX",
+    "RGLD", "NEM", "GOLD", "KGC", "AU", "ABX",
+    # Telecom
+    "T", "VZ", "TMUS", "S", "LUMN", "CMCSA", "CHTR", "DISH",
     # ETFs
     "SPY", "QQQ", "VOO", "VTI", "IWM", "DIA", "VEA", "VWO", "EEM", "XLF",
     "XLE", "XLK", "XLV", "XLI", "XLP", "XLY", "XLC", "XLU", "XLRE", "XLB",
     "TQQQ", "SQQQ", "SOXL", "SOXS", "SOXX", "ARKK", "ARKG", "ARKW", "ARKQ",
-    "TLT", "HYG", "LQD", "UVXY", "VXX", "SVXY",
-    # Chinese Stocks
+    "TLT", "HYG", "LQD", "UVXY", "VXX", "SVXY", "GLD", "SLV", "USO", "UNG",
+    # Chinese ADRs
     "BABA", "JD", "PDD", "BIDU", "NIO", "TCOM", "NTES", "TME", "IQ", "DIDI",
-    # Other known
-    "ANT", "SNXX", "SOXS", "SOXL", "NVDAB", "SNXXB", "SOXSB", "SOXLB",
+    "XPEV", "LI", "BILI", "FUTU", "TIGR", "YUMC", "TAL", "EDU", "NEW",
+    # Airlines / Travel
+    "AAL", "DAL", "UAL", "LUV", "ALK", "JBLU", "SAVE", "HA", "MAR", "HLT",
+    # Consumer / Retail
+    "AMZN", "W", "ETSY", "EBAY", "SHOP", "MELI", "SE", "CPNG", "BABA",
+    "WMT", "TGT", "COST", "KR", "SFM", "SPTN", "USFD",
+    # Other Notable
+    "BNC", "CBRS", "LITE", "CRCL", "CRWV", "MARSCOIN",
+    "SNXX", "SOXS", "SOXL", "NVDAB", "SNXXB", "SOXSB", "SOXLB",
     "MUB", "TQQQB", "SPYB", "QQQB", "HOODB", "COINB", "MSTRB",
-    "AAL", "DAL", "UAL", "LUV",
-    "HRL", "KR", "CL", "PG", "CLX", "SPTN", "USFD", "SYY", "ADM",
-    "X", "CLF", "NUE", "STLD", "AA", "FCX", "RGLD", "NEM", "GOLD",
-    "UPS", "FDX", "UNP", "CSX", "NSC", "CP",
-    "LMT", "RTX", "GD", "NOC", "BA", "TDG", "LHX", "HII",
-    "CVS", "WBA", "MCK", "ABC", "CAH", "HUM", "CI", "ELV",
-    "T", "VZ", "TMUS", "S", "LUMN",
-    "IBM", "SAP", "WIT", "INFY",
 }
 
-# كلمات مفتاحية أخرى للاستبعاد
 BLACKLIST_TOKENS = {
     "NVDA", "TSLA", "GOOGL", "QQQB", "XAUT", "PAXG", "AAPL", "META", "AMZN"
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/3.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/4.0"})
 
 
 def is_stock_token(base):
-    """
-    🔴 يكتشف أسهم xStocks على Binance (تنتهي بـ B وأصلها سهم أمريكي)
-    مثال: TSLAB → TSLA + B = سهم تسلا
-    """
-    # إذا الرمز نفسه في القائمة (مثل MUB، SOXSB)
+    """🔴 يكتشف أسهم xStocks بشكل موسع"""
     if base in KNOWN_STOCKS_AND_ETFS:
         return True
-    
-    # إذا الرمز ينتهي بـ B وبداية الرمز سهم معروف
-    if base.endswith("B"):
-        prefix = base[:-1]
-        if prefix in KNOWN_STOCKS_AND_ETFS:
-            return True
-    
-    # إذا الرمز ينتهي بـ B وطويل (4-5 أحرف) وأصله يبدو كسهم
-    # (مثل TSLAB، MRNAB، NBISB، SNDKB)
+    if base.endswith("B") and base[:-1] in KNOWN_STOCKS_AND_ETFS:
+        return True
     if base.endswith("B") and len(base) >= 4:
         prefix = base[:-1]
-        # فحص إذا كان 3-4 أحرف (نمط رموز الأسهم)
-        if 2 <= len(prefix) <= 4:
-            # رموز عملات معروفة تنتهي بـ B (استثناءات)
-            crypto_ending_b = {"BNB", "WB", "ARB", "MBOX", "BB", "BGB", "WOO"}
-            if base in crypto_ending_b or prefix in crypto_ending_b:
-                return False
-            # إذا لم يكن استثناء → اشتبه أنه سهم
-            # لكن للأسف لا يمكن التأكد من الرمز وحده
-    
+        if 2 <= len(prefix) <= 5 and prefix in KNOWN_STOCKS_AND_ETFS:
+            return True
+    # استثناءات للعملات الرقمية الحقيقية التي تنتهي بـ B
+    crypto_ending_b = {"BNB", "WB", "ARB", "MBOX", "BB", "BGB", "WOO", "B", "LAB"}
+    if base in crypto_ending_b:
+        return False
     return False
 
 
@@ -192,38 +201,25 @@ def save_cache(cache):
 
 
 def get_strength_icon(change_pct):
-    """
-    🔴 تصنيف قوة الزخم — مع مراعاة الاتجاه (صاعد أم هابط)
-    """
     abs_chg = abs(change_pct)
     is_bullish = change_pct > 0
 
     if is_bullish:
-        if abs_chg >= 30:
-            return "🚀🚀🚀", "قصوى"
-        elif abs_chg >= 20:
-            return "🚀🚀", "قوية"
-        elif abs_chg >= 15:
-            return "🚀", "متوسطة"
-        else:
-            return "📈", "عادية"
+        if abs_chg >= 30: return "🚀🚀🚀", "قصوى"
+        elif abs_chg >= 20: return "🚀🚀", "قوية"
+        elif abs_chg >= 15: return "🚀", "متوسطة"
+        else: return "📈", "عادية"
     else:
-        if abs_chg >= 30:
-            return "💀💀💀", "قصوى"
-        elif abs_chg >= 20:
-            return "💀💀", "قوية"
-        elif abs_chg >= 15:
-            return "💀", "متوسطة"
-        else:
-            return "📉", "عادية"
+        if abs_chg >= 30: return "💀💀💀", "قصوى"
+        elif abs_chg >= 20: return "💀💀", "قوية"
+        elif abs_chg >= 15: return "💀", "متوسطة"
+        else: return "📉", "عادية"
 
 
 def get_oi_funding(symbol):
-    """جلب OI والتمويل من OKX ثم Binance (احتياطي)"""
     result = {"oi": "غير متوفر", "funding": "غير متوفر"}
     base = symbol.replace("USDT", "")
 
-    # ===== محاولة OKX أولاً =====
     try:
         oi_data = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
             "ccy": base, "period": "5m"
@@ -247,7 +243,6 @@ def get_oi_funding(symbol):
     except:
         pass
 
-    # ===== احتياطي: Binance Futures =====
     if result["oi"] == "غير متوفر" or result["funding"] == "غير متوفر":
         try:
             if result["oi"] == "غير متوفر":
@@ -282,7 +277,6 @@ def get_klines(symbol, interval, limit=20):
 
 
 def scan_symbol(symbol, ticker_info, cache, now):
-    """فحص ثلاثة مستويات: 24h + 5m + 15m"""
     alerts = []
     try:
         price = float(ticker_info.get("lastPrice", 0))
@@ -292,20 +286,20 @@ def scan_symbol(symbol, ticker_info, cache, now):
         if price <= 0 or vol_24h < MIN_24H_VOLUME_FOR_15M:
             return alerts
 
+        base = symbol.replace("USDT", "")
+        is_top_coin = base in TOP_COINS
+        mult = TOP_COIN_MULT if is_top_coin else 1.0
+
         # ===== 🔥 المستوى 1: 24 ساعة =====
-        if abs(change_24h) >= MIN_24H_CHANGE and vol_24h >= MIN_24H_VOLUME:
+        if abs(change_24h) >= MIN_24H_CHANGE * mult and vol_24h >= MIN_24H_VOLUME * mult:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
             if now - last_sent > 3600:
                 alert_type = "BUY" if change_24h > 0 else "SELL"
                 alerts.append({
-                    "level": "24h",
-                    "sym": symbol,
-                    "type": alert_type,
-                    "price": price,
-                    "change": change_24h,
-                    "volume": vol_24h,
-                    "fp": fp_key
+                    "level": "24h", "sym": symbol, "type": alert_type,
+                    "price": price, "change": change_24h, "volume": vol_24h,
+                    "fp": fp_key, "quality": abs(change_24h) / 10.0
                 })
 
         k5 = get_klines(symbol, "5m", 20)
@@ -314,59 +308,44 @@ def scan_symbol(symbol, ticker_info, cache, now):
         # ===== ⚠️ المستوى 2: 5 دقائق =====
         if k5 and len(k5) >= 2:
             c5 = k5[-2]
-            o5 = float(c5[1])
-            cl5 = float(c5[4])
-            v5 = float(c5[7])
+            o5, cl5, v5 = float(c5[1]), float(c5[4]), float(c5[7])
             chg5 = ((cl5 - o5) / o5) * 100 if o5 > 0 else 0
 
             prev5 = k5[:-2]
             avg_v5 = sum(float(x[7]) for x in prev5) / len(prev5) if prev5 else 0
             rvol5 = v5 / avg_v5 if avg_v5 > 0 else 0
 
-            if v5 >= MIN_VOL_5M and abs(chg5) >= MIN_CHANGE_5M and rvol5 >= MIN_RVOL_5M:
+            if v5 >= MIN_VOL_5M * mult and abs(chg5) >= MIN_CHANGE_5M * mult and rvol5 >= MIN_RVOL_5M * mult:
                 fp_key = f"5m_{symbol}_{c5[0]}"
                 if fp_key not in cache:
                     alert_type = "BUY" if chg5 > 0 else "SELL"
                     alerts.append({
-                        "level": "5m",
-                        "sym": symbol,
-                        "type": alert_type,
-                        "price": cl5,
-                        "change": chg5,
-                        "volume": v5,
-                        "rvol": rvol5,
-                        "trd": int(c5[8]),
-                        "fp": fp_key
+                        "level": "5m", "sym": symbol, "type": alert_type,
+                        "price": cl5, "change": chg5, "volume": v5,
+                        "rvol": rvol5, "trd": int(c5[8]), "fp": fp_key,
+                        "quality": rvol5  # جودة = RVOL
                     })
 
         # ===== ✅ المستوى 3: 15 دقيقة =====
         if k15 and len(k15) >= 2:
             c15 = k15[-2]
-            o15 = float(c15[1])
-            cl15 = float(c15[4])
-            v15 = float(c15[7])
+            o15, cl15, v15 = float(c15[1]), float(c15[4]), float(c15[7])
             chg15 = ((cl15 - o15) / o15) * 100 if o15 > 0 else 0
 
             prev15 = k15[:-2]
             avg_v15 = sum(float(x[7]) for x in prev15) / len(prev15) if prev15 else 0
             rvol15 = v15 / avg_v15 if avg_v15 > 0 else 0
 
-            if v15 >= MIN_VOL_15M and abs(chg15) >= MIN_CHANGE_15M and rvol15 >= MIN_RVOL_15M:
+            if v15 >= MIN_VOL_15M * mult and abs(chg15) >= MIN_CHANGE_15M * mult and rvol15 >= MIN_RVOL_15M * mult:
                 fp_key = f"15m_{symbol}_{c15[0]}"
                 if fp_key not in cache:
                     alert_type = "BUY" if chg15 > 0 else "SELL"
                     alerts.append({
-                        "level": "15m",
-                        "sym": symbol,
-                        "type": alert_type,
-                        "price": cl15,
-                        "change": chg15,
-                        "volume": v15,
-                        "rvol": rvol15,
-                        "trd": int(c15[8]),
-                        "vol_24h": vol_24h,
-                        "change_24h": change_24h,
-                        "fp": fp_key
+                        "level": "15m", "sym": symbol, "type": alert_type,
+                        "price": cl15, "change": chg15, "volume": v15,
+                        "rvol": rvol15, "trd": int(c15[8]),
+                        "vol_24h": vol_24h, "change_24h": change_24h,
+                        "fp": fp_key, "quality": rvol15
                     })
 
     except:
@@ -375,7 +354,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
 
 
 def main():
-    print("🔥 بدء رادار الزخم v3 (بدون أسهم xStocks)...")
+    print("🔥 بدء رادار الزخم v4 (حد أقصى 10 إشارات)...")
     cache = load_cache()
     now = time.time()
 
@@ -391,20 +370,13 @@ def main():
         if not sym.endswith("USDT"):
             continue
         base = sym.replace("USDT", "")
-        
-        # 🔴 استبعاد العملات المستقرة
         if base in STABLE_COINS:
             continue
-        
-        # 🔴 استبعاد القائمة السوداء
         if base in BLACKLIST_TOKENS:
             continue
-        
-        # 🔴 استبعاد أسهم xStocks
         if is_stock_token(base):
             skipped_stocks += 1
             continue
-        
         try:
             vol = float(t.get("quoteVolume", 0))
             if vol < MIN_24H_VOLUME_FOR_15M:
@@ -414,7 +386,7 @@ def main():
             continue
 
     valid.sort(key=lambda x: float(x["info"].get("quoteVolume", 0)), reverse=True)
-    print(f"🔍 جاري فحص {len(valid)} عملة (تم استبعاد {skipped_stocks} سهم xStock)...")
+    print(f"🔍 جاري فحص {len(valid)} عملة (استُبعد {skipped_stocks} سهم xStock)...")
 
     all_alerts = []
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -427,8 +399,13 @@ def main():
             if res:
                 all_alerts.extend(res)
 
-    level_order = {"24h": 0, "5m": 1, "15m": 2}
-    all_alerts.sort(key=lambda x: level_order.get(x["level"], 3))
+    # 🔴 ترتيب ذكي: 24h أولاً (الأهم)، ثم جودة عالية
+    level_priority = {"24h": 0, "15m": 1, "5m": 2}
+    all_alerts.sort(key=lambda x: (level_priority.get(x["level"], 3), -x.get("quality", 0)))
+
+    # 🔴 حد أقصى 10 إشارات
+    total_found = len(all_alerts)
+    all_alerts = all_alerts[:MAX_ALERTS_PER_RUN]
 
     alerts_sent = 0
     for r in all_alerts:
@@ -437,7 +414,6 @@ def main():
 
         sym_clean = r["sym"].replace("USDT", "")
 
-        # ===== 🔥 رسالة 24h =====
         if r["level"] == "24h":
             strength_icon, strength_label = get_strength_icon(r["change"])
             icon = "🔥" if r["type"] == "BUY" else "💀"
@@ -454,8 +430,6 @@ def main():
                 f"💸 <b>Funding:</b> {deriv['funding']}\n"
                 f"💡 <i>عملة في زخم قوي — للمراقبة</i>"
             )
-
-        # ===== ⚠️ رسالة 5m =====
         elif r["level"] == "5m":
             icon = "⚠️"
             title = f"إنذار مبكر ({r['type']})"
@@ -470,8 +444,6 @@ def main():
                 f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
                 f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
             )
-
-        # ===== ✅ رسالة 15m =====
         else:
             strength_icon, strength_label = get_strength_icon(r["change_24h"])
             icon = "🚀" if r["type"] == "BUY" else "🩸"
@@ -504,7 +476,7 @@ def main():
         if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
             send_telegram("✅ <b>رادار الزخم يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
 
-    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات (تم استبعاد {skipped_stocks} سهم).")
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent}/{total_found} إشارات (استُبعد {skipped_stocks} سهم).")
 
 
 if __name__ == "__main__":

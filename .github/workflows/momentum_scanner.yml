@@ -1,4 +1,4 @@
-name: OKX Sniper
+name: Momentum Radar
 
 on:
   schedule:
@@ -23,19 +23,19 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run OKX Sniper
+      - name: Run Momentum Scanner
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python okx_sniper.py
+        run: python momentum_scanner.py
 
       - name: Commit and Push Cache
         run: |
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          if [ -f "okx_sniper_cache.json" ]; then
-            git add okx_sniper_cache.json
-            git commit -m "Update okx sniper cache [skip ci]" || echo "No changes to commit"
+          if [ -f "momentum_cache.json" ]; then
+            git add momentum_cache.json
+            git commit -m "Update momentum cache [skip ci]" || echo "No changes to commit"
             git push
           else
             echo "ℹ️ لا يوجد ملف ذاكرة جديد لحفظه."

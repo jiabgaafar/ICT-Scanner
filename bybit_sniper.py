@@ -1,0 +1,302 @@
+import os
+import time
+import json
+import requests
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
+CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
+CACHE_FILE = "bybit_sniper_cache.json"
+
+# ==========================================
+# Bybit V5 API
+# ==========================================
+BYBIT_BASE = "https://api.bybit.com/v5"
+
+# شروط التأكيد النهائي (15 دقيقة)
+MIN_TURNOVER_24H = 5_000_000       # سيولة يومية 5M USDT
+MIN_VOL_15M = 100_000              # سيولة شمعة 15د
+MIN_CHANGE_15M = 2.5               # حركة 15د (2.5%)
+MIN_RVOL = 1.2                     # السيولة النسبية
+
+# شروط الإنذار المبكر (5 دقائق)
+EARLY_VOL_5M = 30_000
+EARLY_CHANGE_5M = 1.0
+EARLY_RVOL_5M = 1.5
+
+STABLE_COINS = {
+    "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR",
+    "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
+}
+
+session = requests.Session()
+session.headers.update({"User-Agent": "Mozilla/5.0 BybitSniper/1.0"})
+
+
+def safe_get(url, params=None, timeout=10):
+    try:
+        res = session.get(url, params=params, timeout=timeout)
+        if res.status_code == 200:
+            return res.json()
+        return None
+    except:
+        return None
+
+
+def send_telegram(message):
+    if not BOT_TOKEN or not CHAT_IDS:
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    for cid in CHAT_IDS:
+        try:
+            session.post(
+                url,
+                json={"chat_id": cid, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
+                timeout=15
+            )
+        except:
+            pass
+        time.sleep(1)
+
+
+def format_money(amount):
+    if amount >= 1_000_000_000:
+        return f"${amount/1_000_000_000:.2f}B"
+    if amount >= 1_000_000:
+        return f"${amount/1_000_000:.2f}M"
+    if amount >= 1_000:
+        return f"${amount/1_000:.1f}K"
+    return f"${amount:.0f}"
+
+
+def load_cache():
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r") as f:
+                return json.load(f)
+        except:
+            return {}
+    return {}
+
+
+def save_cache(cache):
+    try:
+        with open(CACHE_FILE, "w") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except:
+        pass
+
+
+# ==========================================
+# جلب OI و Funding من Bybit
+# ==========================================
+def get_oi_info(symbol):
+    """جلب OI الحالي ونسبة تغيره + الفاندنج"""
+    result = {"oi": "غير متوفر", "funding": "غير متوفر"}
+    try:
+        # OI
+        oi_res = safe_get(f"{BYBIT_BASE}/market/open-interest", {
+            "category": "linear", "symbol": symbol,
+            "intervalTime": "5min", "limit": 2
+        })
+        if oi_res and oi_res.get("result", {}).get("list"):
+            data = oi_res["result"]["list"]
+            if len(data) >= 2:
+                new_oi = float(data[0]["openInterest"])
+                old_oi = float(data[1]["openInterest"])
+                if old_oi > 0:
+                    chg = ((new_oi - old_oi) / old_oi) * 100
+                    result["oi"] = f"{new_oi:,.0f} ({chg:+.2f}%)"
+    except:
+        pass
+
+    try:
+        # Funding
+        fr_res = safe_get(f"{BYBIT_BASE}/market/funding/history", {
+            "category": "linear", "symbol": symbol, "limit": 1
+        })
+        if fr_res and fr_res.get("result", {}).get("list"):
+            fr = float(fr_res["result"]["list"][0]["fundingRate"]) * 100
+            result["funding"] = f"{fr:+.4f}%"
+    except:
+        pass
+
+    return result
+
+
+# ==========================================
+# فحص عملة واحدة
+# ==========================================
+def scan_symbol(symbol, turnover_24h, cache, now):
+    alerts = []
+    try:
+        # شموع 5د و 15د
+        k5_res = safe_get(f"{BYBIT_BASE}/market/kline", {
+            "category": "linear", "symbol": symbol, "interval": "5", "limit": 20
+        })
+        k15_res = safe_get(f"{BYBIT_BASE}/market/kline", {
+            "category": "linear", "symbol": symbol, "interval": "15", "limit": 20
+        })
+
+        if not (k5_res and k15_res):
+            return alerts
+
+        k5_list = k5_res.get("result", {}).get("list", [])
+        k15_list = k15_res.get("result", {}).get("list", [])
+
+        # Bybit يعيد الأحدث أولاً
+        if len(k5_list) < 2 or len(k15_list) < 2:
+            return alerts
+
+        # ===== ⚠️ المستوى 1: 5 دقائق =====
+        # list[0] = الشمعة الأحدث (الحالية؟) — نجلب limit=20، list[-1] الأقدم، list[0] الأحدث
+        # نأخذ list[1] (الشمعة المغلقة الأخيرة) لأن list[0] قد تكون غير مكتملة
+        c5 = k5_list[1]
+        o5 = float(c5[1])
+        cl5 = float(c5[4])
+        v5 = float(c5[6])  # turnover
+        chg5 = ((cl5 - o5) / o5) * 100 if o5 > 0 else 0
+
+        # حساب المتوسط من الشموع السابقة (list[2:] هي الأقدم)
+        prev5 = k5_list[2:]
+        avg_v5 = sum(float(x[6]) for x in prev5) / len(prev5) if prev5 else 0
+        rvol5 = v5 / avg_v5 if avg_v5 > 0 else 0
+
+        if v5 >= EARLY_VOL_5M and abs(chg5) >= EARLY_CHANGE_5M and rvol5 >= EARLY_RVOL_5M:
+            fp_key = f"5m_{symbol}_{c5[0]}"
+            if fp_key not in cache:
+                alert_type = "BUY" if chg5 > 0 else "SELL"
+                alerts.append({
+                    "level": "5m", "sym": symbol, "type": alert_type,
+                    "price": cl5, "vol": v5, "change": chg5,
+                    "rvol": rvol5, "trd": int(c5[5]), "fp": fp_key
+                })
+
+        # ===== ✅ المستوى 2: 15 دقيقة =====
+        c15 = k15_list[1]
+        o15 = float(c15[1])
+        cl15 = float(c15[4])
+        v15 = float(c15[6])
+        chg15 = ((cl15 - o15) / o15) * 100 if o15 > 0 else 0
+
+        prev15 = k15_list[2:]
+        avg_v15 = sum(float(x[6]) for x in prev15) / len(prev15) if prev15 else 0
+        rvol15 = v15 / avg_v15 if avg_v15 > 0 else 0
+
+        if v15 >= MIN_VOL_15M and abs(chg15) >= MIN_CHANGE_15M and rvol15 >= MIN_RVOL and turnover_24h >= MIN_TURNOVER_24H:
+            fp_key = f"15m_{symbol}_{c15[0]}"
+            if fp_key not in cache:
+                alert_type = "BUY" if chg15 > 0 else "SELL"
+                alerts.append({
+                    "level": "15m", "sym": symbol, "type": alert_type,
+                    "price": cl15, "vol": v15, "change": chg15,
+                    "rvol": rvol15, "trd": int(c15[5]),
+                    "turnover_24h": turnover_24h, "fp": fp_key
+                })
+
+    except:
+        pass
+    return alerts
+
+
+# ==========================================
+# التشغيل الرئيسي
+# ==========================================
+def main():
+    print("🎯 بدء صائد Bybit (مستويان: 5m + 15m)...")
+    cache = load_cache()
+    now = time.time()
+
+    # جلب جميع العقود الدائمة
+    tickers_res = safe_get(f"{BYBIT_BASE}/market/tickers", {"category": "linear"})
+    if not tickers_res or not tickers_res.get("result", {}).get("list"):
+        print("❌ فشل جلب قائمة الرموز.")
+        return
+
+    tickers = tickers_res["result"]["list"]
+
+    # تصفية الرموز
+    valid = []
+    for t in tickers:
+        sym = t.get("symbol", "")
+        if not sym.endswith("USDT"):
+            continue
+        base = sym.replace("USDT", "")
+        if base in STABLE_COINS:
+            continue
+        turnover = float(t.get("turnover24h", 0) or 0)
+        if turnover < MIN_TURNOVER_24H:
+            continue
+        valid.append({"symbol": sym, "turnover": turnover})
+
+    # ترتيب حسب أعلى سيولة
+    valid.sort(key=lambda x: x["turnover"], reverse=True)
+    print(f"🔍 جاري فحص {len(valid)} عملة على Bybit...")
+
+    all_alerts = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futures = {ex.submit(scan_symbol, v["symbol"], v["turnover"], cache, now): v["symbol"] for v in valid}
+        for fut in as_completed(futures):
+            res = fut.result()
+            if res:
+                all_alerts.extend(res)
+
+    level_order = {"5m": 0, "15m": 1}
+    all_alerts.sort(key=lambda x: level_order.get(x["level"], 2))
+
+    alerts_sent = 0
+    for r in all_alerts:
+        if r["fp"] in cache:
+            continue
+
+        if r["level"] == "5m":
+            icon = "⚠️"
+            title = f"تحذير مبكر ({r['type']})"
+            msg = (
+                f"{icon} <b>{title} • {r['sym']}</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⚡ <b>Bybit Perp — فريم 5د</b>\n"
+                f"💵 <b>السعر:</b> <code>{r['price']}</code>\n"
+                f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
+                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+                f"💰 <b>السيولة:</b> {format_money(r['vol'])}\n"
+                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+                f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
+            )
+        else:
+            icon = "🚀" if r["type"] == "BUY" else "🩸"
+            title = "انفجار صعود (Pump)" if r["type"] == "BUY" else "انهيار هبوط (Dump)"
+            deriv = get_oi_info(r["sym"])
+            msg = (
+                f"{icon} <b>{title} • {r['sym']}</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"⚡ <b>Bybit Perp — فريم 15د</b>\n"
+                f"💵 <b>السعر:</b> <code>{r['price']}</code>\n"
+                f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
+                f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
+                f"💰 <b>السيولة (15د):</b> {format_money(r['vol'])}\n"
+                f"📈 <b>سيولة 24س:</b> {format_money(r['turnover_24h'])}\n"
+                f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+                f"🏦 <b>OI:</b> {deriv['oi']}\n"
+                f"💸 <b>Funding:</b> {deriv['funding']}"
+            )
+
+        send_telegram(msg)
+        cache[r["fp"]] = now
+        alerts_sent += 1
+        time.sleep(2)
+
+    save_cache(cache)
+
+    if alerts_sent == 0:
+        print("ℹ️ لا توجد عملات تطابق الشروط الحالية.")
+        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_telegram("✅ <b>صائد Bybit يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
+
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات.")
+
+
+if __name__ == "__main__":
+    main()

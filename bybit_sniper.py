@@ -4,29 +4,37 @@ import json
 import requests
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlencode, quote
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "bybit_sniper_cache.json"
 
-# ==========================================
-# Bybit V5 API — قائمة النطاقات البديلة
-# ==========================================
-BYBIT_BASES = [
-    "https://api.bytick.com",      # النطاق العالمي البديل
-    "https://api.bybit.com",       # النطاق الرئيسي
-    "https://api.bybit.nl",        # نطاق هولندا (قد يعمل)
-    "https://api.bybit.ae",        # نطاق الإمارات (قد يعمل)
+# ===== إعدادات المصادر =====
+WORKER_BASE = os.getenv("BYBIT_WORKER_URL", "").strip().rstrip("/")
+PROXY_URL = os.getenv("PROXY_URL", "").strip()
+
+DIRECT_BASES = [
+    "https://api.bytick.com",
+    "https://api.bybit.com",
+    "https://api.bybit.nl",
+    "https://api.bybit.ae",
 ]
 
-# شروط التأكيد النهائي (15 دقيقة)
+# وسائط عامة احتياطية (تُستخدم فقط إذا فشل Worker والنطاقات المباشرة)
+PUBLIC_PROXY_TEMPLATES = [
+    "https://api.allorigins.win/raw?url={encoded}",
+    "https://api.codetabs.com/v1/proxy?quest={encoded}",
+]
+
+# ===== شروط التأكيد النهائي (15 دقيقة) =====
 MIN_TURNOVER_24H = 5_000_000
 MIN_VOL_15M = 100_000
 MIN_CHANGE_15M = 2.5
 MIN_RVOL = 1.2
 
-# شروط الإنذار المبكر (5 دقائق)
+# ===== شروط الإنذار المبكر (5 دقائق) =====
 EARLY_VOL_5M = 30_000
 EARLY_CHANGE_5M = 1.0
 EARLY_RVOL_5M = 1.5
@@ -37,19 +45,82 @@ STABLE_COINS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 BybitSniper/1.0"})
+session.headers.update({
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+})
+if PROXY_URL:
+    session.proxies.update({"http": PROXY_URL, "https": PROXY_URL})
+
+LAST_ERRORS = []
+ACTIVE_SOURCE = None
 
 
-def safe_get(path, params=None, timeout=10):
-    """محاولة الاتصال بكل النطاقات البديلة"""
-    for base in BYBIT_BASES:
+def _build_sources():
+    sources = []
+    if WORKER_BASE:
+        sources.append(("worker", WORKER_BASE))
+    for b in DIRECT_BASES:
+        sources.append(("direct", b))
+    for p in PUBLIC_PROXY_TEMPLATES:
+        sources.append(("proxy", p))
+    if ACTIVE_SOURCE in sources:
+        sources.remove(ACTIVE_SOURCE)
+        sources.insert(0, ACTIVE_SOURCE)
+    return sources
+
+
+def _request_source(src, path, params, timeout):
+    kind, value = src
+    if kind in ("direct", "worker"):
+        url = f"{value}{path}"
+        res = session.get(url, params=params, timeout=timeout)
+    else:
+        full = f"https://api.bybit.com{path}"
+        if params:
+            full += "?" + urlencode(params)
+        url = value.format(encoded=quote(full, safe=""))
+        res = session.get(url, timeout=timeout)
+
+    if res.status_code != 200:
+        raise RuntimeError(f"HTTP {res.status_code}")
+
+    try:
+        data = res.json()
+    except Exception:
+        raise RuntimeError("non-JSON response")
+
+    if not isinstance(data, dict):
+        raise RuntimeError("unexpected JSON type")
+
+    ret = data.get("retCode")
+    if ret != 0:
+        raise RuntimeError(f"retCode={ret} {str(data.get('retMsg', ''))[:80]}")
+
+    return data
+
+
+def safe_get(path, params=None, timeout=10, verbose=False):
+    global ACTIVE_SOURCE
+    errors = []
+    for src in _build_sources():
         try:
-            url = f"{base}{path}"
-            res = session.get(url, params=params, timeout=timeout)
-            if res.status_code == 200:
-                return res.json()
-        except:
-            continue
+            t = timeout
+            if src[0] in ("proxy", "worker"):
+                t = max(timeout, 15)
+            data = _request_source(src, path, params, t)
+            ACTIVE_SOURCE = src
+            return data
+        except Exception as e:
+            label = src[1].split("?")[0] if src[0] == "proxy" else src[1]
+            errors.append(f"{label}: {type(e).__name__}: {str(e)[:90]}")
+
+    LAST_ERRORS[:] = errors
+    if verbose:
+        print("⚠️ تفاصيل فشل الاتصال بـ Bybit:")
+        for e in errors:
+            print("   -", e)
     return None
 
 
@@ -197,13 +268,20 @@ def scan_symbol(symbol, turnover_24h, cache, now):
 
 def main():
     print("🎯 بدء صائد Bybit (مستويان: 5m + 15m)...")
+    if WORKER_BASE:
+        print(f"🔗 استخدام Worker: {WORKER_BASE}")
+    elif PROXY_URL:
+        print("🔗 استخدام بروكسي خارجي.")
+    else:
+        print("ℹ️ لا يوجد Worker/بروكسي — سيتم محاولة النطاقات المباشرة ثم الوسائط العامة.")
+
     cache = load_cache()
     now = time.time()
 
-    tickers_res = safe_get("/v5/market/tickers", {"category": "linear"})
+    tickers_res = safe_get("/v5/market/tickers", {"category": "linear"}, verbose=True)
     if not tickers_res or not tickers_res.get("result", {}).get("list"):
-        print("❌ فشل جلب قائمة الرموز من جميع النطاقات البديلة.")
-        print("💡 الحل: استخدم VPS غير أمريكي أو بروكسي، أو انتقل إلى منصة OKX/Gate.io.")
+        print("❌ فشل جلب قائمة الرموز من جميع المصادر.")
+        print("💡 الحل: انشر Cloudflare Worker وأضف رابطه في Secret باسم BYBIT_WORKER_URL، أو أضف PROXY_URL.")
         return
 
     tickers = tickers_res["result"]["list"]
@@ -224,8 +302,13 @@ def main():
     valid.sort(key=lambda x: x["turnover"], reverse=True)
     print(f"🔍 جاري فحص {len(valid)} عملة على Bybit...")
 
+    max_workers = 8
+    if ACTIVE_SOURCE and ACTIVE_SOURCE[0] == "proxy":
+        max_workers = 4
+        print("ℹ️ استخدام وسيط عام — تم تقليل الخيوط إلى 4 لتجنب الحظر المؤقت.")
+
     all_alerts = []
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
         futures = {ex.submit(scan_symbol, v["symbol"], v["turnover"], cache, now): v["symbol"] for v in valid}
         for fut in as_completed(futures):
             res = fut.result()

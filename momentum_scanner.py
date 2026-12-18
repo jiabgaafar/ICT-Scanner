@@ -17,8 +17,8 @@ OKX_BASE = "https://www.okx.com"
 # ==========================================
 # ⚙️ المستوى 1: 24 ساعة (الزخم اليومي)
 # ==========================================
-MIN_24H_CHANGE = 10.0            # حركة 10%+ خلال 24س
-MIN_24H_VOLUME = 2_000_000       # ✅ تم التخفيض من 3M إلى 2M (لالتقاط ZIL)
+MIN_24H_CHANGE = 10.0
+MIN_24H_VOLUME = 2_000_000
 
 # ==========================================
 # ⚙️ المستوى 2: 5 دقائق (الإنذار المبكر)
@@ -43,12 +43,86 @@ STABLE_COINS = {
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
 }
 
+# 🔴 أسهم أمريكية مرمّزة (xStocks على Binance) — تستخدم كـ "عملات" لكنها أسهم!
+# القاعدة: رمز السهم الأصلي + حرف "B" في النهاية
+KNOWN_STOCKS_AND_ETFS = {
+    # Mega Caps Tech
+    "TSLA", "AAPL", "NVDA", "MSFT", "META", "GOOGL", "AMZN", "NFLX", "AMD", "INTC",
+    "AVGO", "QCOM", "TSM", "ORCL", "CRM", "ADBE", "CSCO", "IBM", "NOW", "SNOW",
+    # Finance / Crypto
+    "COIN", "MSTR", "HOOD", "SOFI", "PYPL", "V", "MA", "JPM", "BAC", "WFC",
+    "GS", "MS", "C", "BRK", "AXP",
+    # Healthcare / Bio
+    "MRNA", "PFE", "JNJ", "LLY", "UNH", "ABBV", "GILD", "BIIB", "REGN", "VRTX",
+    # Consumer / Retail
+    "WMT", "TGT", "HD", "LOW", "COST", "NKE", "SBUX", "MCD", "KO", "PEP", "DIS",
+    "ABNB", "UBER", "LYFT", "DASH",
+    # Energy / Industrial
+    "XOM", "CVX", "COP", "NEE", "BA", "CAT", "DE", "GE", "MMM", "HON", "LMT",
+    # Auto / EV
+    "RIVN", "LCID", "F", "GM", "NIO", "XPEV", "LI",
+    # AI / New Tech
+    "NBIS", "PLTR", "AI", "SMCI", "ARM", "CRWD", "ZS", "DDOG", "NET", "MDB",
+    # Semiconductors
+    "MU", "MUU", "SNDK", "AXTI", "LRCX", "AMAT", "KLAC", "ASML", "MRVL",
+    # ETFs
+    "SPY", "QQQ", "VOO", "VTI", "IWM", "DIA", "VEA", "VWO", "EEM", "XLF",
+    "XLE", "XLK", "XLV", "XLI", "XLP", "XLY", "XLC", "XLU", "XLRE", "XLB",
+    "TQQQ", "SQQQ", "SOXL", "SOXS", "SOXX", "ARKK", "ARKG", "ARKW", "ARKQ",
+    "TLT", "HYG", "LQD", "UVXY", "VXX", "SVXY",
+    # Chinese Stocks
+    "BABA", "JD", "PDD", "BIDU", "NIO", "TCOM", "NTES", "TME", "IQ", "DIDI",
+    # Other known
+    "ANT", "SNXX", "SOXS", "SOXL", "NVDAB", "SNXXB", "SOXSB", "SOXLB",
+    "MUB", "TQQQB", "SPYB", "QQQB", "HOODB", "COINB", "MSTRB",
+    "AAL", "DAL", "UAL", "LUV",
+    "HRL", "KR", "CL", "PG", "CLX", "SPTN", "USFD", "SYY", "ADM",
+    "X", "CLF", "NUE", "STLD", "AA", "FCX", "RGLD", "NEM", "GOLD",
+    "UPS", "FDX", "UNP", "CSX", "NSC", "CP",
+    "LMT", "RTX", "GD", "NOC", "BA", "TDG", "LHX", "HII",
+    "CVS", "WBA", "MCK", "ABC", "CAH", "HUM", "CI", "ELV",
+    "T", "VZ", "TMUS", "S", "LUMN",
+    "IBM", "SAP", "WIT", "INFY",
+}
+
+# كلمات مفتاحية أخرى للاستبعاد
 BLACKLIST_TOKENS = {
     "NVDA", "TSLA", "GOOGL", "QQQB", "XAUT", "PAXG", "AAPL", "META", "AMZN"
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/2.0"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/3.0"})
+
+
+def is_stock_token(base):
+    """
+    🔴 يكتشف أسهم xStocks على Binance (تنتهي بـ B وأصلها سهم أمريكي)
+    مثال: TSLAB → TSLA + B = سهم تسلا
+    """
+    # إذا الرمز نفسه في القائمة (مثل MUB، SOXSB)
+    if base in KNOWN_STOCKS_AND_ETFS:
+        return True
+    
+    # إذا الرمز ينتهي بـ B وبداية الرمز سهم معروف
+    if base.endswith("B"):
+        prefix = base[:-1]
+        if prefix in KNOWN_STOCKS_AND_ETFS:
+            return True
+    
+    # إذا الرمز ينتهي بـ B وطويل (4-5 أحرف) وأصله يبدو كسهم
+    # (مثل TSLAB، MRNAB، NBISB، SNDKB)
+    if base.endswith("B") and len(base) >= 4:
+        prefix = base[:-1]
+        # فحص إذا كان 3-4 أحرف (نمط رموز الأسهم)
+        if 2 <= len(prefix) <= 4:
+            # رموز عملات معروفة تنتهي بـ B (استثناءات)
+            crypto_ending_b = {"BNB", "WB", "ARB", "MBOX", "BB", "BGB", "WOO"}
+            if base in crypto_ending_b or prefix in crypto_ending_b:
+                return False
+            # إذا لم يكن استثناء → اشتبه أنه سهم
+            # لكن للأسف لا يمكن التأكد من الرمز وحده
+    
+    return False
 
 
 def safe_get(url, params=None, timeout=10):
@@ -118,20 +192,34 @@ def save_cache(cache):
 
 
 def get_strength_icon(change_pct):
-    """✅ تصنيف قوة الزخم حسب النسبة"""
+    """
+    🔴 تصنيف قوة الزخم — مع مراعاة الاتجاه (صاعد أم هابط)
+    """
     abs_chg = abs(change_pct)
-    if abs_chg >= 30:
-        return "🚀🚀🚀", "قصوى"
-    elif abs_chg >= 20:
-        return "🚀🚀", "قوية"
-    elif abs_chg >= 15:
-        return "🚀", "متوسطة"
+    is_bullish = change_pct > 0
+
+    if is_bullish:
+        if abs_chg >= 30:
+            return "🚀🚀🚀", "قصوى"
+        elif abs_chg >= 20:
+            return "🚀🚀", "قوية"
+        elif abs_chg >= 15:
+            return "🚀", "متوسطة"
+        else:
+            return "📈", "عادية"
     else:
-        return "📊", "عادية"
+        if abs_chg >= 30:
+            return "💀💀💀", "قصوى"
+        elif abs_chg >= 20:
+            return "💀💀", "قوية"
+        elif abs_chg >= 15:
+            return "💀", "متوسطة"
+        else:
+            return "📉", "عادية"
 
 
 def get_oi_funding(symbol):
-    """✅ جلب OI والتمويل من OKX ثم Binance (احتياطي)"""
+    """جلب OI والتمويل من OKX ثم Binance (احتياطي)"""
     result = {"oi": "غير متوفر", "funding": "غير متوفر"}
     base = symbol.replace("USDT", "")
 
@@ -159,24 +247,18 @@ def get_oi_funding(symbol):
     except:
         pass
 
-    # ===== ✅ احتياطي: Binance Futures إذا فشل OKX =====
+    # ===== احتياطي: Binance Futures =====
     if result["oi"] == "غير متوفر" or result["funding"] == "غير متوفر":
         try:
-            # OI من Binance Futures
             if result["oi"] == "غير متوفر":
-                oi_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {
-                    "symbol": symbol
-                })
+                oi_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {"symbol": symbol})
                 if oi_res and "openInterest" in oi_res:
                     oi_val = float(oi_res["openInterest"])
                     if oi_val > 0:
                         result["oi"] = f"{oi_val:,.0f}"
 
-            # Funding من Binance Futures
             if result["funding"] == "غير متوفر":
-                fr_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {
-                    "symbol": symbol
-                })
+                fr_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol})
                 if fr_res and "lastFundingRate" in fr_res:
                     fr = float(fr_res["lastFundingRate"]) * 100
                     result["funding"] = f"{fr:+.4f}%"
@@ -210,9 +292,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
         if price <= 0 or vol_24h < MIN_24H_VOLUME_FOR_15M:
             return alerts
 
-        # ==========================================
-        # 🔥 المستوى 1: 24 ساعة (الزخم اليومي)
-        # ==========================================
+        # ===== 🔥 المستوى 1: 24 ساعة =====
         if abs(change_24h) >= MIN_24H_CHANGE and vol_24h >= MIN_24H_VOLUME:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
@@ -228,13 +308,10 @@ def scan_symbol(symbol, ticker_info, cache, now):
                     "fp": fp_key
                 })
 
-        # جلب شموع 5m و 15m
         k5 = get_klines(symbol, "5m", 20)
         k15 = get_klines(symbol, "15m", 20)
 
-        # ==========================================
-        # ⚠️ المستوى 2: 5 دقائق (الإنذار المبكر)
-        # ==========================================
+        # ===== ⚠️ المستوى 2: 5 دقائق =====
         if k5 and len(k5) >= 2:
             c5 = k5[-2]
             o5 = float(c5[1])
@@ -262,9 +339,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
                         "fp": fp_key
                     })
 
-        # ==========================================
-        # ✅ المستوى 3: 15 دقيقة (التأكيد)
-        # ==========================================
+        # ===== ✅ المستوى 3: 15 دقيقة =====
         if k15 and len(k15) >= 2:
             c15 = k15[-2]
             o15 = float(c15[1])
@@ -300,7 +375,7 @@ def scan_symbol(symbol, ticker_info, cache, now):
 
 
 def main():
-    print("🔥 بدء رادار الزخم (Momentum Radar v2) — 24h + 5m + 15m...")
+    print("🔥 بدء رادار الزخم v3 (بدون أسهم xStocks)...")
     cache = load_cache()
     now = time.time()
 
@@ -310,15 +385,26 @@ def main():
         return
 
     valid = []
+    skipped_stocks = 0
     for t in tickers:
         sym = t.get("symbol", "")
         if not sym.endswith("USDT"):
             continue
         base = sym.replace("USDT", "")
+        
+        # 🔴 استبعاد العملات المستقرة
         if base in STABLE_COINS:
             continue
+        
+        # 🔴 استبعاد القائمة السوداء
         if base in BLACKLIST_TOKENS:
             continue
+        
+        # 🔴 استبعاد أسهم xStocks
+        if is_stock_token(base):
+            skipped_stocks += 1
+            continue
+        
         try:
             vol = float(t.get("quoteVolume", 0))
             if vol < MIN_24H_VOLUME_FOR_15M:
@@ -328,7 +414,7 @@ def main():
             continue
 
     valid.sort(key=lambda x: float(x["info"].get("quoteVolume", 0)), reverse=True)
-    print(f"🔍 جاري فحص {len(valid)} عملة...")
+    print(f"🔍 جاري فحص {len(valid)} عملة (تم استبعاد {skipped_stocks} سهم xStock)...")
 
     all_alerts = []
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -418,7 +504,7 @@ def main():
         if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
             send_telegram("✅ <b>رادار الزخم يعمل!</b>\nتم الفحص، ولا توجد فرص حالياً.")
 
-    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات.")
+    print(f"✅ انتهى التشغيل. تم إرسال {alerts_sent} إشارات (تم استبعاد {skipped_stocks} سهم).")
 
 
 if __name__ == "__main__":

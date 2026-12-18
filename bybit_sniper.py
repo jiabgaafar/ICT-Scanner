@@ -11,15 +11,20 @@ CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 CACHE_FILE = "bybit_sniper_cache.json"
 
 # ==========================================
-# Bybit V5 API
+# Bybit V5 API — قائمة النطاقات البديلة
 # ==========================================
-BYBIT_BASE = "https://api.bybit.com/v5"
+BYBIT_BASES = [
+    "https://api.bytick.com",      # النطاق العالمي البديل
+    "https://api.bybit.com",       # النطاق الرئيسي
+    "https://api.bybit.nl",        # نطاق هولندا (قد يعمل)
+    "https://api.bybit.ae",        # نطاق الإمارات (قد يعمل)
+]
 
 # شروط التأكيد النهائي (15 دقيقة)
-MIN_TURNOVER_24H = 5_000_000       # سيولة يومية 5M USDT
-MIN_VOL_15M = 100_000              # سيولة شمعة 15د
-MIN_CHANGE_15M = 2.5               # حركة 15د (2.5%)
-MIN_RVOL = 1.2                     # السيولة النسبية
+MIN_TURNOVER_24H = 5_000_000
+MIN_VOL_15M = 100_000
+MIN_CHANGE_15M = 2.5
+MIN_RVOL = 1.2
 
 # شروط الإنذار المبكر (5 دقائق)
 EARLY_VOL_5M = 30_000
@@ -35,14 +40,17 @@ session = requests.Session()
 session.headers.update({"User-Agent": "Mozilla/5.0 BybitSniper/1.0"})
 
 
-def safe_get(url, params=None, timeout=10):
-    try:
-        res = session.get(url, params=params, timeout=timeout)
-        if res.status_code == 200:
-            return res.json()
-        return None
-    except:
-        return None
+def safe_get(path, params=None, timeout=10):
+    """محاولة الاتصال بكل النطاقات البديلة"""
+    for base in BYBIT_BASES:
+        try:
+            url = f"{base}{path}"
+            res = session.get(url, params=params, timeout=timeout)
+            if res.status_code == 200:
+                return res.json()
+        except:
+            continue
+    return None
 
 
 def send_telegram(message):
@@ -89,15 +97,10 @@ def save_cache(cache):
         pass
 
 
-# ==========================================
-# جلب OI و Funding من Bybit
-# ==========================================
 def get_oi_info(symbol):
-    """جلب OI الحالي ونسبة تغيره + الفاندنج"""
     result = {"oi": "غير متوفر", "funding": "غير متوفر"}
     try:
-        # OI
-        oi_res = safe_get(f"{BYBIT_BASE}/market/open-interest", {
+        oi_res = safe_get("/v5/market/open-interest", {
             "category": "linear", "symbol": symbol,
             "intervalTime": "5min", "limit": 2
         })
@@ -113,8 +116,7 @@ def get_oi_info(symbol):
         pass
 
     try:
-        # Funding
-        fr_res = safe_get(f"{BYBIT_BASE}/market/funding/history", {
+        fr_res = safe_get("/v5/market/funding/history", {
             "category": "linear", "symbol": symbol, "limit": 1
         })
         if fr_res and fr_res.get("result", {}).get("list"):
@@ -126,17 +128,13 @@ def get_oi_info(symbol):
     return result
 
 
-# ==========================================
-# فحص عملة واحدة
-# ==========================================
 def scan_symbol(symbol, turnover_24h, cache, now):
     alerts = []
     try:
-        # شموع 5د و 15د
-        k5_res = safe_get(f"{BYBIT_BASE}/market/kline", {
+        k5_res = safe_get("/v5/market/kline", {
             "category": "linear", "symbol": symbol, "interval": "5", "limit": 20
         })
-        k15_res = safe_get(f"{BYBIT_BASE}/market/kline", {
+        k15_res = safe_get("/v5/market/kline", {
             "category": "linear", "symbol": symbol, "interval": "15", "limit": 20
         })
 
@@ -146,20 +144,16 @@ def scan_symbol(symbol, turnover_24h, cache, now):
         k5_list = k5_res.get("result", {}).get("list", [])
         k15_list = k15_res.get("result", {}).get("list", [])
 
-        # Bybit يعيد الأحدث أولاً
         if len(k5_list) < 2 or len(k15_list) < 2:
             return alerts
 
-        # ===== ⚠️ المستوى 1: 5 دقائق =====
-        # list[0] = الشمعة الأحدث (الحالية؟) — نجلب limit=20، list[-1] الأقدم، list[0] الأحدث
-        # نأخذ list[1] (الشمعة المغلقة الأخيرة) لأن list[0] قد تكون غير مكتملة
+        # ===== المستوى 1: 5 دقائق =====
         c5 = k5_list[1]
         o5 = float(c5[1])
         cl5 = float(c5[4])
-        v5 = float(c5[6])  # turnover
+        v5 = float(c5[6])
         chg5 = ((cl5 - o5) / o5) * 100 if o5 > 0 else 0
 
-        # حساب المتوسط من الشموع السابقة (list[2:] هي الأقدم)
         prev5 = k5_list[2:]
         avg_v5 = sum(float(x[6]) for x in prev5) / len(prev5) if prev5 else 0
         rvol5 = v5 / avg_v5 if avg_v5 > 0 else 0
@@ -174,7 +168,7 @@ def scan_symbol(symbol, turnover_24h, cache, now):
                     "rvol": rvol5, "trd": int(c5[5]), "fp": fp_key
                 })
 
-        # ===== ✅ المستوى 2: 15 دقيقة =====
+        # ===== المستوى 2: 15 دقيقة =====
         c15 = k15_list[1]
         o15 = float(c15[1])
         cl15 = float(c15[4])
@@ -201,23 +195,19 @@ def scan_symbol(symbol, turnover_24h, cache, now):
     return alerts
 
 
-# ==========================================
-# التشغيل الرئيسي
-# ==========================================
 def main():
     print("🎯 بدء صائد Bybit (مستويان: 5m + 15m)...")
     cache = load_cache()
     now = time.time()
 
-    # جلب جميع العقود الدائمة
-    tickers_res = safe_get(f"{BYBIT_BASE}/market/tickers", {"category": "linear"})
+    tickers_res = safe_get("/v5/market/tickers", {"category": "linear"})
     if not tickers_res or not tickers_res.get("result", {}).get("list"):
-        print("❌ فشل جلب قائمة الرموز.")
+        print("❌ فشل جلب قائمة الرموز من جميع النطاقات البديلة.")
+        print("💡 الحل: استخدم VPS غير أمريكي أو بروكسي، أو انتقل إلى منصة OKX/Gate.io.")
         return
 
     tickers = tickers_res["result"]["list"]
 
-    # تصفية الرموز
     valid = []
     for t in tickers:
         sym = t.get("symbol", "")
@@ -231,7 +221,6 @@ def main():
             continue
         valid.append({"symbol": sym, "turnover": turnover})
 
-    # ترتيب حسب أعلى سيولة
     valid.sort(key=lambda x: x["turnover"], reverse=True)
     print(f"🔍 جاري فحص {len(valid)} عملة على Bybit...")
 

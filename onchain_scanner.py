@@ -10,11 +10,12 @@ RAW_CHAT_IDS = os.getenv("CHAT_ID", "").strip()
 CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 
+CHANNEL_NAME = os.getenv("CHANNEL_NAME", "Crypto Whale Sniper🐋").strip()
+BOT_NAME = "أون تشين BTC"
+
 CACHE_FILE = "onchain_btc_cache.json"
 BINANCE_SPOT = "https://data-api.binance.vision"
 OKX_BASE = "https://www.okx.com"
-
-BOT_NAME = "أون تشين BTC"
 
 # ====== عتبات التنبيه ======
 NETFLOW_ALERT_BTC = 3000       # BTC
@@ -31,13 +32,21 @@ COOLDOWNS = {
     "rvol": 1800,     # 30 د
     "netflow": 1800,  # 30 د
     "reserve": 3600,  # 60 د
-    "whale": 3600,    # 60 د
+    "whales": 3600,   # 60 د
 }
 PERIODIC_REPORT_SEC = 14400  # تقرير دوري كل 4 ساعات
 
-session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainBTC/8.0"})
+TRIGGER_LABELS = {
+    "OI": "تغير OI",
+    "Funding": "تمويل متطرف",
+    "RVOL": "حجم نسبي مرتفع",
+    "Netflow": "تدفق منصات",
+    "Reserve": "تغير الاحتياطي",
+    "Whales": "تحرك الحيتان",
+}
 
+session = requests.Session()
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainBTC/8.2"})
 DEBUG = os.getenv("DEBUG", "").strip() == "1"
 
 
@@ -78,13 +87,15 @@ def send_telegram(message):
 
 
 def format_money(amount):
-    if abs(amount) >= 1_000_000_000:
-        return f"{amount/1_000_000_000:.2f}B$"
-    if abs(amount) >= 1_000_000:
-        return f"{amount/1_000_000:.2f}M$"
-    if abs(amount) >= 1_000:
-        return f"{amount/1_000:.1f}K$"
-    return f"{amount:.0f}$"
+    sign = "-" if amount < 0 else ""
+    a = abs(amount)
+    if a >= 1_000_000_000:
+        return f"{sign}${a/1_000_000_000:.2f}B"
+    if a >= 1_000_000:
+        return f"{sign}${a/1_000_000:.2f}M"
+    if a >= 1_000:
+        return f"{sign}${a/1_000:.1f}K"
+    return f"{sign}${a:.0f}"
 
 
 def format_btc(amount):
@@ -164,7 +175,8 @@ def kc_latest(kc, chart_id):
     try:
         data = kc.latest(chart_id)
         if isinstance(data, dict):
-            print(f"🔍 {chart_id} keys: {list(data.keys())}")
+            if DEBUG:
+                print(f"🔍 {chart_id} keys: {list(data.keys())}")
             return data
         return {}
     except Exception as e:
@@ -223,21 +235,38 @@ def get_btc_rvol(interval="15m", limit=20):
 
 
 def get_btc_oi_okx():
-    data = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
+    """يجلب OI بالدولار + نسبة التغير 5د من Rubik، والكمية بالبيتكوين من public/open-interest"""
+    res = {"oi_usd": None, "oi_btc": None, "oi_chg": None}
+
+    rubik = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
         "ccy": "BTC", "period": "5m"
     }, timeout=10)
-    if not data or not isinstance(data.get("data"), list) or len(data["data"]) < 2:
+    if rubik and isinstance(rubik.get("data"), list) and len(rubik["data"]) >= 2:
+        try:
+            rows = rubik["data"]
+            new_oi = float(rows[0][1])
+            old_oi = float(rows[1][1])
+            res["oi_usd"] = new_oi
+            res["oi_chg"] = ((new_oi - old_oi) / old_oi) * 100 if old_oi > 0 else 0
+        except Exception as e:
+            if DEBUG:
+                print(f"⚠️ OI rubik error: {e}")
+
+    pub = safe_get(f"{OKX_BASE}/api/v5/public/open-interest", {
+        "instType": "SWAP", "instId": "BTC-USDT-SWAP"
+    }, timeout=10)
+    if pub and isinstance(pub.get("data"), list) and len(pub["data"]) > 0:
+        try:
+            item = pub["data"][0]
+            if item.get("oiCcy") not in (None, ""):
+                res["oi_btc"] = float(item["oiCcy"])
+        except Exception as e:
+            if DEBUG:
+                print(f"⚠️ OI public error: {e}")
+
+    if res["oi_usd"] is None and res["oi_btc"] is None:
         return None
-    try:
-        rows = data["data"]
-        new_oi = float(rows[0][1])
-        old_oi = float(rows[1][1])
-        chg = ((new_oi - old_oi) / old_oi) * 100 if old_oi > 0 else 0
-        return {"oi": new_oi, "oi_chg": chg}
-    except Exception as e:
-        if DEBUG:
-            print(f"⚠️ OI error: {e}")
-        return None
+    return res
 
 
 def get_btc_funding_okx():
@@ -320,7 +349,7 @@ def interpret_combined(net_btc, oi_chg, funding, rvol, change_15m,
 
 # ====== التشغيل ======
 def main():
-    print(f"⛓️ بدء بوت {BOT_NAME} v8.0...")
+    print(f"⛓️ بدء بوت {BOT_NAME} v8.2...")
 
     if not KOTE_API_KEY:
         print("❌ KOTE_API_KEY غير موجود")
@@ -359,7 +388,6 @@ def main():
     if any(x is not None for x in (b_10k, b_1k, b_100)):
         whale_total = sum(x for x in (b_10k, b_1k, b_100) if x is not None)
 
-    # سعر احتياطي
     if price_usd <= 0:
         price_usd = get_btc_price_fallback()
 
@@ -396,7 +424,7 @@ def main():
 
     # ===== 5) قرار الإرسال =====
     triggers = []
-    if oi_data and abs(oi_data["oi_chg"]) >= OI_ALERT_PCT and should_alert("oi", cache, now):
+    if oi_data and oi_data["oi_chg"] is not None and abs(oi_data["oi_chg"]) >= OI_ALERT_PCT and should_alert("oi", cache, now):
         triggers.append("OI")
     if fund_data and abs(fund_data["funding"]) >= FUNDING_EXTREME and should_alert("funding", cache, now):
         triggers.append("Funding")
@@ -406,7 +434,7 @@ def main():
         triggers.append("Netflow")
     if reserve_btc is not None and "reserve_pct" in chgs and abs(chgs["reserve_pct"]) >= RESERVE_ALERT_PCT and should_alert("reserve", cache, now):
         triggers.append("Reserve")
-    if whale_total is not None and "whale_pct" in chgs and abs(chgs["whale_pct"]) >= WHALE_ALERT_PCT and should_alert("whale", cache, now):
+    if whale_total is not None and "whale_pct" in chgs and abs(chgs["whale_pct"]) >= WHALE_ALERT_PCT and should_alert("whales", cache, now):
         triggers.append("Whales")
 
     is_manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
@@ -439,7 +467,14 @@ def main():
 
     deriv_lines = []
     if oi_data:
-        deriv_lines.append(f"• OI: <b>{format_btc(oi_data['oi'])}</b> ({format_chg(oi_data['oi_chg'])})")
+        oi_parts = []
+        if oi_data.get("oi_btc") is not None:
+            oi_parts.append(f"{oi_data['oi_btc']:,.0f} BTC")
+        if oi_data.get("oi_usd") is not None:
+            oi_parts.append(format_money(oi_data["oi_usd"]))
+        oi_main = " | ".join(oi_parts) if oi_parts else "—"
+        oi_chg_txt = format_chg(oi_data.get("oi_chg")) if oi_data.get("oi_chg") is not None else "—"
+        deriv_lines.append(f"• OI: <b>{oi_main}</b> ({oi_chg_txt})")
     if fund_data:
         cd = format_countdown(fund_data["next_time"])
         suffix = f" ⏳ {cd}" if cd else ""
@@ -456,12 +491,16 @@ def main():
 
     header = ""
     if triggers:
-        header = f"🚨 <b>تنبيه:</b> {' • '.join(triggers)}\n"
+        labels = [TRIGGER_LABELS.get(t, t) for t in triggers]
+        header = f"🚨 <b>تنبيه:</b> {' • '.join(labels)}\n"
+
+    channel_line = f"<b>{CHANNEL_NAME}</b>\n" if CHANNEL_NAME else ""
 
     msg = (
+        f"{channel_line}"
+        f"━━━━━━━━━━━━━━━━━━\n"
         f"{header}"
         f"⛓️ <b>{BOT_NAME}</b>\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"🪙 <b>BTC/USD:</b> <code>${price_usd:,.0f}</code>\n"
         f"🕒 <b>الوقت:</b> {now_str}\n"
     )
@@ -480,7 +519,7 @@ def main():
         else:
             print("⚠️ فشل الإرسال")
     else:
-        print("ℹ️ لا توجد تغييرات جوهرية — تم تخطي الإرسال (سيُرسل دورياً كل 4 ساعات).")
+        print("ℹ️ لا توجد تغييرات جوهرية — سيُرسل دورياً كل 4 ساعات.")
 
     # ===== 8) تحديث الكاش =====
     cache["last_run"] = now
@@ -492,8 +531,8 @@ def main():
         cache["whale_total"] = whale_total
     if price_usd > 0:
         cache["price"] = price_usd
-    if oi_data:
-        cache["oi"] = oi_data["oi"]
+    if oi_data and oi_data.get("oi_usd") is not None:
+        cache["oi_usd"] = oi_data["oi_usd"]
     if fund_data:
         cache["funding"] = fund_data["funding"]
     if rvol_data:

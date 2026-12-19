@@ -2,11 +2,16 @@ name: On Chain Scanner
 
 on:
   schedule:
-    - cron: '0 */4 * * *' # يعمل كل 4 ساعات
+    - cron: '*/15 * * * *' # فحص كل 15 دقيقة للتنبيهات الفورية (التقرير الدوري يبقى كل 4 ساعات داخل الكود)
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# منع تداخل التشغيلين لنفس البوت
+concurrency:
+  group: onchain-btc
+  cancel-in-progress: false
 
 jobs:
   run:
@@ -28,4 +33,18 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           KOTE_API_KEY: ${{ secrets.KOTE_API_KEY }}
+          DEBUG: "1" # مؤقتاً لطباعة مفاتيح KoteCharts — احذفه لاحقاً
         run: python onchain_scanner.py
+
+      - name: Commit and Push Cache
+        run: |
+          git config --global user.name "GitHub Actions Bot"
+          git config --global user.email "actions@github.com"
+          if [ -f "onchain_btc_cache.json" ]; then
+            git add onchain_btc_cache.json
+            git commit -m "Update onchain cache [skip ci]" || echo "No changes to commit"
+            git pull --rebase origin ${{ github.ref_name }} || true
+            git push || (git pull --rebase origin ${{ github.ref_name }} && git push)
+          else
+            echo "ℹ️ لا يوجد ملف ذاكرة جديد لحفظه."
+          fi

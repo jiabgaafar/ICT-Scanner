@@ -15,6 +15,9 @@ BINANCE_FUTURES = "https://fapi.binance.com"
 OKX_BASE = "https://www.okx.com"
 GATE_BASE = "https://api.gateio.ws/api/v4"
 
+# ==========================================
+# ⚙️ الشروط الأساسية
+# ==========================================
 MIN_24H_CHANGE = 10.0
 MIN_24H_VOLUME = 2_000_000
 
@@ -27,6 +30,7 @@ MIN_CHANGE_15M = 1.5
 MIN_RVOL_15M = 1.3
 MIN_24H_VOLUME_FOR_15M = 1_000_000
 
+# 🔴 العملات الكبرى - شروط مضاعفة
 TOP_COINS = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "TRX", "AVAX", "DOT",
     "MATIC", "LINK", "LTC", "BCH", "SHIB", "PEPE", "UNI", "ATOM", "XLM", "ETC",
@@ -38,6 +42,9 @@ TOP_COINS = {
 }
 TOP_COIN_MULT = 2.0
 
+# ==========================================
+# قوائم الاستبعاد
+# ==========================================
 STABLE_COINS = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR",
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
@@ -91,7 +98,7 @@ BLACKLIST_TOKENS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.3"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.4"})
 
 BINANCE_FUTURES_ENABLED = True
 FUNDING_CACHE = {}
@@ -162,11 +169,20 @@ def format_price(price):
     return f"{price:.8f}"
 
 
+def format_chg(chg):
+    """يمنع ظهور -0.00%"""
+    if abs(chg) < 0.005:
+        return "0.00%"
+    return f"{chg:+.2f}%"
+
+
 def format_countdown(next_funding_ms):
     if not next_funding_ms:
         return ""
     now_ms = int(time.time() * 1000)
     diff = next_funding_ms - now_ms
+    if diff < -3600000:
+        return ""
     if diff <= 0:
         return "قريباً"
     mins = diff // 60000
@@ -298,11 +314,8 @@ def fetch_premium_map():
     return prem_map
 
 
-def get_gate_funding_and_oi(symbol):
-    """جلب التمويل و OI من Gate.io كبديل ثانٍ"""
-    fund_info = None
-    oi_res = None
-
+def get_gate_funding_only(symbol):
+    """جلب التمويل فقط من Gate.io دون لمس OI"""
     for contract in get_gate_contract_candidates(symbol):
         data = safe_get(f"{GATE_BASE}/futures/usdt/contracts/{contract}", timeout=8)
         if isinstance(data, dict) and "funding_rate" in data:
@@ -317,44 +330,70 @@ def get_gate_funding_and_oi(symbol):
                 except:
                     nxt_fr = None
             try:
-                nxt_apply = int(data.get("funding_next_apply", 0) or 0) * 1000
+                nxt_apply_raw = data.get("funding_next_apply", 0) or 0
+                nxt_apply = int(float(nxt_apply_raw)) * 1000
             except:
                 nxt_apply = 0
-            fund_info = {"funding": fr, "next_funding": nxt_fr, "next_time": nxt_apply, "source": "Gate"}
+            return {"funding": fr, "next_funding": nxt_fr, "next_time": nxt_apply, "source": "Gate"}
+    return None
 
-            # OI من نفس الاستجابة (قيمة بدون تغير)
-            oi_val = None
+
+def get_gate_oi_only(symbol):
+    """جلب OI فقط من Gate.io مع دعم position_size و total_size"""
+    for contract in get_gate_contract_candidates(symbol):
+        oi_text = "غير متوفر"
+        oi_chg = None
+
+        # 1) محاولة جلب تغير OI 5د من contract_stats
+        stats = safe_get(f"{GATE_BASE}/futures/usdt/contract_stats", {
+            "contract": contract, "interval": "5m", "limit": 2
+        }, timeout=8)
+        if isinstance(stats, list) and len(stats) >= 2:
             try:
-                if data.get("open_interest") not in (None, ""):
-                    oi_val = float(data["open_interest"])
+                s_sorted = sorted(stats, key=lambda x: x.get("time", 0))
+                old_oi = float(s_sorted[-2]["open_interest"])
+                new_oi = float(s_sorted[-1]["open_interest"])
+                if old_oi > 0:
+                    chg = ((new_oi - old_oi) / old_oi) * 100
+                    oi_chg = chg
+                    oi_text = f"{new_oi:,.0f} ({format_chg(chg)})"
             except:
-                oi_val = None
+                pass
 
-            # محاولة جلب تغير OI 5د من contract_stats
-            oi_text = None
-            oi_chg = None
-            stats = safe_get(f"{GATE_BASE}/futures/usdt/contract_stats", {
-                "contract": contract, "interval": "5m", "limit": 2
-            }, timeout=8)
-            if isinstance(stats, list) and len(stats) >= 2:
-                try:
-                    s_sorted = sorted(stats, key=lambda x: x.get("time", 0))
-                    old_oi = float(s_sorted[-2]["open_interest"])
-                    new_oi = float(s_sorted[-1]["open_interest"])
-                    if old_oi > 0:
-                        chg = ((new_oi - old_oi) / old_oi) * 100
-                        oi_chg = chg
-                        oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
-                except:
-                    pass
+        # 2) محاولة جلب القيمة الثابتة من contracts
+        if oi_text == "غير متوفر":
+            data = safe_get(f"{GATE_BASE}/futures/usdt/contracts/{contract}", timeout=8)
+            if isinstance(data, dict):
+                val = None
+                for key in ("open_interest", "position_size"):
+                    if data.get(key) not in (None, ""):
+                        try:
+                            val = float(data[key])
+                            break
+                        except:
+                            pass
+                if val is not None and val > 0:
+                    oi_text = f"{val:,.0f}"
 
-            if oi_text is None and oi_val is not None and oi_val > 0:
-                oi_text = f"{oi_val:,.0f}"
+        # 3) محاولة أخيرة من tickers
+        if oi_text == "غير متوفر":
+            tickers = safe_get(f"{GATE_BASE}/futures/usdt/tickers", {"contract": contract}, timeout=8)
+            if isinstance(tickers, list) and len(tickers) > 0:
+                t = tickers[0]
+                val = None
+                for key in ("total_size", "position_size", "open_interest"):
+                    if t.get(key) not in (None, ""):
+                        try:
+                            val = float(t[key])
+                            break
+                        except:
+                            pass
+                if val is not None and val > 0:
+                    oi_text = f"{val:,.0f}"
 
-            oi_res = {"oi": oi_text or "غير متوفر", "oi_chg": oi_chg, "source": "Gate"}
-            break
-
-    return fund_info, oi_res
+        if oi_text != "غير متوفر":
+            return {"oi": oi_text, "oi_chg": oi_chg}
+    return None
 
 
 def get_funding_info(symbol, prem_info=None):
@@ -366,7 +405,7 @@ def get_funding_info(symbol, prem_info=None):
 
     info = None
 
-    # 1) OKX (المصدر الأساسي حالياً)
+    # 1) OKX أولاً (عند تعطيل Binance Futures)
     if not BINANCE_FUTURES_ENABLED:
         inst_id, _ = get_okx_inst_and_ccy(symbol)
         data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id}, timeout=8)
@@ -398,14 +437,9 @@ def get_funding_info(symbol, prem_info=None):
             except:
                 pass
 
-    # 3) Gate.io كاحتياطي ثانٍ
-    gate_fund, gate_oi = None, None
-    if info is None or symbol not in OI_CACHE or OI_CACHE[symbol]["oi"] == "غير متوفر":
-        gate_fund, gate_oi = get_gate_funding_and_oi(symbol)
-        if info is None and gate_fund:
-            info = gate_fund
-        if gate_oi and (symbol not in OI_CACHE or OI_CACHE[symbol]["oi"] == "غير متوفر"):
-            OI_CACHE[symbol] = gate_oi
+    # 3) Gate.io للتمويل فقط (بدون لمس OI)
+    if info is None:
+        info = get_gate_funding_only(symbol)
 
     FUNDING_CACHE[symbol] = info
     return info
@@ -436,6 +470,7 @@ def get_oi_info(symbol):
     oi_text = "غير متوفر"
     oi_chg = None
 
+    # 1) Binance Futures إن كان متاحاً
     if BINANCE_FUTURES_ENABLED:
         try:
             oi_hist = safe_get(f"{BINANCE_FUTURES}/futures/data/openInterestHist", {
@@ -447,10 +482,11 @@ def get_oi_info(symbol):
                 if old_oi > 0:
                     chg = ((new_oi - old_oi) / old_oi) * 100
                     oi_chg = chg
-                    oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
+                    oi_text = f"{new_oi:,.0f} ({format_chg(chg)})"
         except:
             pass
 
+    # 2) OKX ثانياً (المصدر الأساسي حالياً)
     if oi_text == "غير متوفر":
         _, ccy = get_okx_inst_and_ccy(symbol)
         try:
@@ -464,12 +500,13 @@ def get_oi_info(symbol):
                 if old_oi > 0:
                     chg = ((new_oi - old_oi) / old_oi) * 100
                     oi_chg = chg
-                    oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
+                    oi_text = f"{new_oi:,.0f} ({format_chg(chg)})"
         except:
             pass
 
+    # 3) Gate.io كاحتياطي أخير فقط عند فشل OKX
     if oi_text == "غير متوفر":
-        _, gate_oi = get_gate_funding_and_oi(symbol)
+        gate_oi = get_gate_oi_only(symbol)
         if gate_oi:
             oi_text = gate_oi["oi"]
             oi_chg = gate_oi["oi_chg"]
@@ -482,7 +519,6 @@ def get_oi_info(symbol):
 def interpret_oi_funding(oi_chg, funding, price_chg, level="15m"):
     lines = []
 
-    # قراءة OI×السعر فقط لفريمات قصيرة (5د/15د) لأن OI مقاس على 5د
     if level in ("5m", "15m") and oi_chg is not None and price_chg is not None:
         if abs(oi_chg) < 0.15:
             lines.append("⚪ OI مستقر (لا تغير مؤثر في 5د)")
@@ -539,7 +575,6 @@ def scan_symbol(symbol, ticker_info, cache, now):
         is_top_coin = base in TOP_COINS
         mult = TOP_COIN_MULT if is_top_coin else 1.0
 
-        # 24h cooldown = 4 ساعات
         if abs(change_24h) >= MIN_24H_CHANGE * mult and vol_24h >= MIN_24H_VOLUME * mult:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
@@ -612,7 +647,6 @@ def build_alert_message(r, prem_map=None):
         fund_info = get_funding_info(r["sym"], prem_info)
         fund_txt, fund_val = format_funding_text(fund_info)
         oi_info = get_oi_info(r["sym"])
-        # لا نطبق قراءة OI×السعر على 24س لأن OI مقاس 5د
         insight = interpret_oi_funding(None, fund_val, r["change"], level="24h")
         insight_line = f"\n🧭 <b>القراءة:</b>\n{insight}" if insight else ""
 
@@ -620,7 +654,7 @@ def build_alert_message(r, prem_map=None):
             f"{warning}"
             f"{icon} <b>{title} (24س) • #{sym_clean}USDT</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"📊 <b>التغير (24س):</b> <b>{r['change']:+.2f}%</b>\n"
+            f"📊 <b>التغير (24س):</b> <b>{format_chg(r['change'])}</b>\n"
             f"{strength_icon} <b>القوة:</b> {strength_label}\n"
             f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
             f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
@@ -641,7 +675,7 @@ def build_alert_message(r, prem_map=None):
             f"━━━━━━━━━━━━━━━━━━\n"
             f"⚡ <b>فريم 5د</b>\n"
             f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
-            f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
+            f"📊 <b>التغير:</b> <b>{format_chg(r['change'])}</b>\n"
             f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
             f"💰 <b>السيولة:</b> {format_money(r['volume'])}\n"
             f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
@@ -666,8 +700,8 @@ def build_alert_message(r, prem_map=None):
             f"━━━━━━━━━━━━━━━━━━\n"
             f"✅ <b>فريم 15د (مؤكد)</b>\n"
             f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
-            f"📊 <b>التغير (15د):</b> <b>{r['change']:+.2f}%</b>\n"
-            f"📈 <b>التغير (24س):</b> {r['change_24h']:+.2f}% {strength_icon}\n"
+            f"📊 <b>التغير (15د):</b> <b>{format_chg(r['change'])}</b>\n"
+            f"📈 <b>التغير (24س):</b> {format_chg(r['change_24h'])} {strength_icon}\n"
             f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
             f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
             f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"
@@ -681,7 +715,7 @@ def build_alert_message(r, prem_map=None):
 def main():
     global OKX_SWAP_MAP
 
-    print("🔥 بدء رادار الزخم v5.3 (OKX + Gate + ترتيب الأولويات)...")
+    print("🔥 بدء رادار الزخم v5.4 (OKX أولاً + Gate احتياطي + إصلاح الكاش)...")
     cache = load_cache()
     now = time.time()
 

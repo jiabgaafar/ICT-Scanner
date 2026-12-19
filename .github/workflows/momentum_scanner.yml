@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# منع تداخل تشغيلين لنفس البوت في نفس اللحظة
+concurrency:
+  group: momentum-scanner
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -36,7 +41,10 @@ jobs:
           if [ -f "momentum_cache.json" ]; then
             git add momentum_cache.json
             git commit -m "Update momentum cache [skip ci]" || echo "No changes to commit"
-            git push
+            # سحب أحدث تغييرات البوتات الأخرى قبل الدفع لمنع التعارض
+            git pull --rebase origin ${{ github.ref_name }} || true
+            # محاولة الدفع، وعند الفشل بسبب تزامن يسحب مرة أخرى ثم يدفع
+            git push || (git pull --rebase origin ${{ github.ref_name }} && git push)
           else
             echo "ℹ️ لا يوجد ملف ذاكرة جديد لحفظه."
           fi

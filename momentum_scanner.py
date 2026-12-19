@@ -29,7 +29,6 @@ MIN_CHANGE_15M = 1.5
 MIN_RVOL_15M = 1.3
 MIN_24H_VOLUME_FOR_15M = 1_000_000
 
-# 🔴 العملات الكبرى - شروط مضاعفة
 TOP_COINS = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "TRX", "AVAX", "DOT",
     "MATIC", "LINK", "LTC", "BCH", "SHIB", "PEPE", "UNI", "ATOM", "XLM", "ETC",
@@ -41,9 +40,6 @@ TOP_COINS = {
 }
 TOP_COIN_MULT = 2.0
 
-# ==========================================
-# قوائم الاستبعاد
-# ==========================================
 STABLE_COINS = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR",
     "USD1", "BFUSD", "RWUSD", "PYUSD", "AEUR", "XUSD", "USDJ", "VAI", "FRAX", "RLUSD"
@@ -97,7 +93,12 @@ BLACKLIST_TOKENS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.1"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.2"})
+
+BINANCE_FUTURES_ENABLED = True
+FUNDING_CACHE = {}
+OI_CACHE = {}
+OKX_SWAP_MAP = {}
 
 
 def is_stock_token(base):
@@ -164,7 +165,6 @@ def format_price(price):
 
 
 def format_countdown(next_funding_ms):
-    """يحول nextFundingTime إلى وقت متبقٍ مقروء"""
     if not next_funding_ms:
         return ""
     now_ms = int(time.time() * 1000)
@@ -199,7 +199,6 @@ def save_cache(cache):
 def get_strength_icon(change_pct):
     abs_chg = abs(change_pct)
     is_bullish = change_pct > 0
-
     if is_bullish:
         if abs_chg >= 30: return "🚀🚀🚀", "قصوى"
         elif abs_chg >= 20: return "🚀🚀", "قوية"
@@ -213,7 +212,6 @@ def get_strength_icon(change_pct):
 
 
 def get_extreme_warning(change_24h):
-    """🚨 تحذير للحركات القصوى (> 30%)"""
     abs_chg = abs(change_24h)
     if abs_chg >= 30:
         if change_24h > 0:
@@ -233,140 +231,230 @@ def get_extreme_warning(change_24h):
     return ""
 
 
+def fetch_okx_swap_map():
+    """خريطة جميع عقود OKX الدائمة بالـ USDT: base -> instId"""
+    mapping = {}
+    data = safe_get(f"{OKX_BASE}/api/v5/public/instruments", {"instType": "SWAP"}, timeout=10)
+    if data and isinstance(data.get("data"), list):
+        for item in data["data"]:
+            inst = item.get("instId", "")
+            if inst.endswith("-USDT-SWAP"):
+                b = inst.replace("-USDT-SWAP", "")
+                mapping[b] = inst
+    return mapping
+
+
+def get_okx_inst_and_ccy(symbol):
+    """يرجع (instId, ccy) المناسبين لعقد OKX من رمز Binance"""
+    base = symbol[:-4] if symbol.endswith("USDT") else symbol
+    candidates = [base]
+    if base.startswith("1000000"):
+        candidates.append(base[7:])
+    if base.startswith("1000"):
+        candidates.append(base[4:])
+    if base.startswith("1M"):
+        candidates.append(base[2:])
+
+    for c in candidates:
+        if c in OKX_SWAP_MAP:
+            return OKX_SWAP_MAP[c], c
+    for c in candidates:
+        inst = f"{c}-USDT-SWAP"
+        if inst in OKX_SWAP_MAP.values():
+            return inst, c
+
+    ccy = candidates[-1] if len(candidates) > 1 else base
+    return f"{ccy}-USDT-SWAP", ccy
+
+
 def fetch_premium_map():
-    """جلب التمويل الحالي/التقديري لجميع العقود دفعة واحدة"""
+    """Binance Futures: يُجرّب مرة واحدة، وإذا كان محظوراً يتحول إلى OKX"""
+    global BINANCE_FUTURES_ENABLED
+    if not BINANCE_FUTURES_ENABLED:
+        return {}
+
+    data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", timeout=6)
+    if not isinstance(data, list) or len(data) == 0:
+        BINANCE_FUTURES_ENABLED = False
+        print("ℹ️ Binance Futures (fapi) محظور جغرافياً من الخادم — سيتم استخدام OKX للتمويل و OI.")
+        return {}
+
     prem_map = {}
-    data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", timeout=15)
-    if isinstance(data, list):
-        for item in data:
-            sym = item.get("symbol")
-            if not sym:
-                continue
-            try:
-                fr = float(item.get("lastFundingRate", 0) or 0) * 100
-            except:
-                fr = 0.0
-            try:
-                nxt = int(item.get("nextFundingTime", 0) or 0)
-            except:
-                nxt = 0
-            prem_map[sym] = {"funding": fr, "next_time": nxt}
+    for item in data:
+        sym = item.get("symbol")
+        if not sym:
+            continue
+        try:
+            fr = float(item.get("lastFundingRate", 0) or 0) * 100
+        except:
+            fr = 0.0
+        try:
+            nxt = int(item.get("nextFundingTime", 0) or 0)
+        except:
+            nxt = 0
+        prem_map[sym] = {"funding": fr, "next_funding": None, "next_time": nxt, "source": "Binance"}
     return prem_map
 
 
-def interpret_oi_funding(oi_chg, funding, price_chg):
-    """قراءة سريعة لـ OI × Funding × حركة السعر"""
-    notes = []
-    if funding is not None:
-        if funding >= 0.10:
-            notes.append("⚠️ ازدحام شرائي شديد (خطر تصحيح Longs)")
-        elif funding <= -0.10:
-            notes.append("⚠️ ازدحام بيعي شديد (احتمال Short Squeeze)")
-        elif funding >= 0.05:
-            notes.append("🟠 ميل شرائي مرتفع")
-        elif funding <= -0.05:
-            notes.append("🔵 ميل بيعي مرتفع")
+def get_funding_info(symbol, prem_info=None):
+    """جلب التمويل الحالي/التقديري مع الكاش ومع بديل OKX"""
+    if symbol in FUNDING_CACHE:
+        return FUNDING_CACHE[symbol]
 
-    if oi_chg is not None and price_chg is not None:
-        up = price_chg > 0
-        if up and oi_chg > 0:
-            notes.append("🟢 أموال جديدة تدعم الصعود")
-        elif up and oi_chg < 0:
-            notes.append("🟡 صعود بإغلاق شورتات (Short Squeeze)")
-        elif (not up) and oi_chg > 0:
-            notes.append("🔴 شورتات جديدة تدعم الهبوط")
-        elif (not up) and oi_chg < 0:
-            notes.append("🟡 هبوط بتصفية لونجات (Long Squeeze)")
+    if prem_info:
+        FUNDING_CACHE[symbol] = prem_info
+        return prem_info
 
-    return "\n".join(notes)
+    info = None
 
+    # 1) OKX أولاً إذا كان Binance Futures محظوراً
+    if not BINANCE_FUTURES_ENABLED:
+        inst_id, _ = get_okx_inst_and_ccy(symbol)
+        data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id}, timeout=8)
+        if data and isinstance(data.get("data"), list) and len(data["data"]) > 0:
+            item = data["data"][0]
+            try:
+                fr = float(item.get("fundingRate", 0) or 0) * 100
+            except:
+                fr = 0.0
+            nxt_raw = item.get("nextFundingRate")
+            try:
+                nxt_fr = float(nxt_raw) * 100 if nxt_raw not in (None, "") else None
+            except:
+                nxt_fr = None
+            try:
+                ft = int(item.get("fundingTime", 0) or 0)
+            except:
+                ft = 0
+            info = {"funding": fr, "next_funding": nxt_fr, "next_time": ft, "source": "OKX"}
 
-def get_oi_funding(symbol, prem_info=None):
-    result = {
-        "oi": "غير متوفر",
-        "oi_chg": None,
-        "funding": "غير متوفر",
-        "funding_val": None,
-        "funding_note": ""
-    }
-    base = symbol.replace("USDT", "")
-
-    # ===== 1) Funding الحالي/التقديري (من premiumIndex أولاً) =====
-    fr = None
-    nxt_time = 0
-
-    if prem_info and "funding" in prem_info:
-        fr = prem_info["funding"]
-        nxt_time = prem_info.get("next_time", 0)
-    else:
-        try:
-            fr_data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol})
-            if isinstance(fr_data, dict) and "lastFundingRate" in fr_data:
+    # 2) Binance Futures لو متاح
+    if info is None and BINANCE_FUTURES_ENABLED:
+        fr_data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol}, timeout=8)
+        if isinstance(fr_data, dict) and "lastFundingRate" in fr_data:
+            try:
                 fr = float(fr_data["lastFundingRate"]) * 100
-                nxt_time = int(fr_data.get("nextFundingTime", 0) or 0)
-        except:
-            pass
+                ft = int(fr_data.get("nextFundingTime", 0) or 0)
+                info = {"funding": fr, "next_funding": None, "next_time": ft, "source": "Binance"}
+            except:
+                pass
 
-    # Fallback إلى OKX إذا فشل Binance
-    if fr is None:
+    # 3) OKX احتياطي أخير
+    if info is None:
+        inst_id, _ = get_okx_inst_and_ccy(symbol)
+        data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id}, timeout=8)
+        if data and isinstance(data.get("data"), list) and len(data["data"]) > 0:
+            item = data["data"][0]
+            try:
+                fr = float(item.get("fundingRate", 0) or 0) * 100
+            except:
+                fr = 0.0
+            nxt_raw = item.get("nextFundingRate")
+            try:
+                nxt_fr = float(nxt_raw) * 100 if nxt_raw not in (None, "") else None
+            except:
+                nxt_fr = None
+            try:
+                ft = int(item.get("fundingTime", 0) or 0)
+            except:
+                ft = 0
+            info = {"funding": fr, "next_funding": nxt_fr, "next_time": ft, "source": "OKX"}
+
+    FUNDING_CACHE[symbol] = info
+    return info
+
+
+def format_funding_text(info):
+    if not info:
+        return "غير متوفر", None
+    fr = info.get("funding")
+    nxt = info.get("next_funding")
+    ft = info.get("next_time", 0)
+    cd = format_countdown(ft)
+    suffix = f" ⏳ {cd}" if cd else ""
+
+    if nxt is not None and abs(nxt - fr) >= 0.0005:
+        txt = f"{fr:+.4f}% (حالي) | {nxt:+.4f}% (تقديري){suffix}"
+        val = nxt
+    else:
+        txt = f"{fr:+.4f}%{suffix}"
+        val = fr
+    return txt, val
+
+
+def get_oi_info(symbol):
+    """OI بتغير 5د: Binance إن توفر، وإلا OKX"""
+    if symbol in OI_CACHE:
+        return OI_CACHE[symbol]
+
+    oi_text = "غير متوفر"
+    oi_chg = None
+
+    if BINANCE_FUTURES_ENABLED:
         try:
-            inst_id = f"{base}-USDT-SWAP"
-            fr_data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id})
-            if fr_data and fr_data.get("data") and len(fr_data["data"]) > 0:
-                fr = float(fr_data["data"][0]["fundingRate"]) * 100
+            oi_hist = safe_get(f"{BINANCE_FUTURES}/futures/data/openInterestHist", {
+                "symbol": symbol, "period": "5m", "limit": 2
+            }, timeout=8)
+            if isinstance(oi_hist, list) and len(oi_hist) >= 2:
+                new_oi = float(oi_hist[-1]["sumOpenInterest"])
+                old_oi = float(oi_hist[-2]["sumOpenInterest"])
+                if old_oi > 0:
+                    chg = ((new_oi - old_oi) / old_oi) * 100
+                    oi_chg = chg
+                    oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
         except:
             pass
 
-    if fr is not None:
-        result["funding_val"] = fr
-        cd = format_countdown(nxt_time)
-        suffix = f" ⏳ {cd}" if cd else ""
-        result["funding"] = f"{fr:+.4f}%{suffix}"
-
-    # ===== 2) OI (تغير 5د من Binance أولاً) =====
-    try:
-        oi_hist = safe_get(f"{BINANCE_FUTURES}/futures/data/openInterestHist", {
-            "symbol": symbol, "period": "5m", "limit": 2
-        })
-        if isinstance(oi_hist, list) and len(oi_hist) >= 2:
-            new_oi = float(oi_hist[-1]["sumOpenInterest"])
-            old_oi = float(oi_hist[-2]["sumOpenInterest"])
-            if old_oi > 0:
-                chg = ((new_oi - old_oi) / old_oi) * 100
-                result["oi_chg"] = chg
-                result["oi"] = f"{new_oi:,.0f} ({chg:+.2f}%)"
-    except:
-        pass
-
-    # Fallback: OI لحظي من Binance بدون تغير
-    if result["oi"] == "غير متوفر":
-        try:
-            oi_res = safe_get(f"{BINANCE_FUTURES}/fapi/v1/openInterest", {"symbol": symbol})
-            if isinstance(oi_res, dict) and "openInterest" in oi_res:
-                oi_val = float(oi_res["openInterest"])
-                if oi_val > 0:
-                    result["oi"] = f"{oi_val:,.0f}"
-        except:
-            pass
-
-    # Fallback أخير: OKX OI مع تغير
-    if result["oi"] == "غير متوفر":
+    if oi_text == "غير متوفر":
+        _, ccy = get_okx_inst_and_ccy(symbol)
         try:
             oi_data = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
-                "ccy": base, "period": "5m"
-            })
-            if oi_data and oi_data.get("data") and len(oi_data["data"]) >= 2:
+                "ccy": ccy, "period": "5m"
+            }, timeout=8)
+            if oi_data and isinstance(oi_data.get("data"), list) and len(oi_data["data"]) >= 2:
                 data = oi_data["data"]
                 new_oi = float(data[0][1])
                 old_oi = float(data[1][1])
                 if old_oi > 0:
                     chg = ((new_oi - old_oi) / old_oi) * 100
-                    result["oi_chg"] = chg
-                    result["oi"] = f"{new_oi:,.0f} ({chg:+.2f}%)"
+                    oi_chg = chg
+                    oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
         except:
             pass
 
-    return result
+    res = {"oi": oi_text, "oi_chg": oi_chg}
+    OI_CACHE[symbol] = res
+    return res
+
+
+def interpret_oi_funding(oi_chg, funding, price_chg):
+    """قراءة منفصلة وواضحة لـ OI×السعر ثم Funding"""
+    lines = []
+
+    if oi_chg is not None and price_chg is not None:
+        up = price_chg > 0
+        if up and oi_chg > 0:
+            lines.append("🟢 OI يرتفع مع الصعود: أموال شرائية جديدة تدعم الحركة")
+        elif up and oi_chg < 0:
+            lines.append("🟡 OI ينخفض مع الصعود: إغلاق شورتات (Short Squeeze)")
+        elif (not up) and oi_chg > 0:
+            lines.append("🔴 OI يرتفع مع الهبوط: مراكز بيع جديدة تدعم الهبوط")
+        elif (not up) and oi_chg < 0:
+            lines.append("🟡 OI ينخفض مع الهبوط: تصفية/إغلاق لونجات (Long Squeeze)")
+
+    if funding is not None:
+        if funding >= 0.10:
+            lines.append("🚨 تمويل موجب متطرف: ازدحام شرائي (خطر تصفية Longs)")
+        elif funding <= -0.10:
+            lines.append("🚨 تمويل سالب متطرف: ازدحام بيعي (احتمال Short Squeeze)")
+        elif funding >= 0.03:
+            lines.append("🟠 تمويل موجب مرتفع: ميل شرائي")
+        elif funding <= -0.03:
+            lines.append("🔵 تمويل سالب مرتفع: ميل بيعي")
+        else:
+            lines.append("⚪ تمويل متوازن")
+
+    return "\n".join(lines)
 
 
 def get_klines(symbol, interval, limit=20):
@@ -396,7 +484,6 @@ def scan_symbol(symbol, ticker_info, cache, now):
         is_top_coin = base in TOP_COINS
         mult = TOP_COIN_MULT if is_top_coin else 1.0
 
-        # ===== 🔥 المستوى 1: 24 ساعة =====
         if abs(change_24h) >= MIN_24H_CHANGE * mult and vol_24h >= MIN_24H_VOLUME * mult:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
@@ -411,12 +498,10 @@ def scan_symbol(symbol, ticker_info, cache, now):
         k5 = get_klines(symbol, "5m", 20)
         k15 = get_klines(symbol, "15m", 20)
 
-        # ===== ⚠️ المستوى 2: 5 دقائق =====
         if k5 and len(k5) >= 2:
             c5 = k5[-2]
             o5, cl5, v5 = float(c5[1]), float(c5[4]), float(c5[7])
             chg5 = ((cl5 - o5) / o5) * 100 if o5 > 0 else 0
-
             prev5 = k5[:-2]
             avg_v5 = sum(float(x[7]) for x in prev5) / len(prev5) if prev5 else 0
             rvol5 = v5 / avg_v5 if avg_v5 > 0 else 0
@@ -432,12 +517,10 @@ def scan_symbol(symbol, ticker_info, cache, now):
                         "change_24h": change_24h
                     })
 
-        # ===== ✅ المستوى 3: 15 دقيقة =====
         if k15 and len(k15) >= 2:
             c15 = k15[-2]
             o15, cl15, v15 = float(c15[1]), float(c15[4]), float(c15[7])
             chg15 = ((cl15 - o15) / o15) * 100 if o15 > 0 else 0
-
             prev15 = k15[:-2]
             avg_v15 = sum(float(x[7]) for x in prev15) / len(prev15) if prev15 else 0
             rvol15 = v15 / avg_v15 if avg_v15 > 0 else 0
@@ -453,18 +536,15 @@ def scan_symbol(symbol, ticker_info, cache, now):
                         "vol_24h": vol_24h, "change_24h": change_24h,
                         "fp": fp_key
                     })
-
     except:
         pass
     return alerts
 
 
 def build_alert_message(r, prem_map=None):
-    """🔴 يبني رسالة الإشارة مع التمويل الحالي/التقديري والتحليل الذكي"""
     sym_clean = r["sym"].replace("USDT", "")
     prem_info = (prem_map or {}).get(r["sym"])
 
-    # 🚨 تحذير الحركة القصوى (بناءً على 24س)
     change_24h_context = r.get("change_24h", r.get("change", 0))
     warning = get_extreme_warning(change_24h_context)
 
@@ -472,9 +552,12 @@ def build_alert_message(r, prem_map=None):
         strength_icon, strength_label = get_strength_icon(r["change"])
         icon = "🔥" if r["type"] == "BUY" else "💀"
         title = "صعود يومي قوي" if r["type"] == "BUY" else "هبوط يومي قوي"
-        deriv = get_oi_funding(r["sym"], prem_info)
-        insight = interpret_oi_funding(deriv["oi_chg"], deriv["funding_val"], r["change"])
-        insight_line = f"\n🧭 <b>القراءة:</b> {insight}" if insight else ""
+
+        fund_info = get_funding_info(r["sym"], prem_info)
+        fund_txt, fund_val = format_funding_text(fund_info)
+        oi_info = get_oi_info(r["sym"])
+        insight = interpret_oi_funding(oi_info["oi_chg"], fund_val, r["change"])
+        insight_line = f"\n🧭 <b>القراءة:</b>\n{insight}" if insight else ""
 
         return (
             f"{warning}"
@@ -484,21 +567,16 @@ def build_alert_message(r, prem_map=None):
             f"{strength_icon} <b>القوة:</b> {strength_label}\n"
             f"💵 <b>السعر:</b> <code>${format_price(r['price'])}</code>\n"
             f"💰 <b>السيولة (24س):</b> {format_money(r['volume'])}\n"
-            f"🏦 <b>OI (5د):</b> {deriv['oi']}\n"
-            f"💸 <b>Funding (حالي/تقديري):</b> {deriv['funding']}"
+            f"🏦 <b>OI (5د):</b> {oi_info['oi']}\n"
+            f"💸 <b>Funding (حالي/تقديري):</b> {fund_txt}"
             f"{insight_line}\n"
             f"💡 <i>عملة في زخم قوي — للمراقبة</i>"
         )
 
     elif r["level"] == "5m":
-        # جلب التمويل السريع من الخريطة دون طلبات إضافية
-        fund_txt = ""
-        if prem_info and "funding" in prem_info:
-            fr = prem_info["funding"]
-            cd = format_countdown(prem_info.get("next_time", 0))
-            suffix = f" ⏳ {cd}" if cd else ""
-            warn_f = " ⚠️" if abs(fr) >= 0.05 else ""
-            fund_txt = f"\n💸 <b>Funding (حالي/تقديري):</b> {fr:+.4f}%{suffix}{warn_f}"
+        fund_info = get_funding_info(r["sym"], prem_info)
+        fund_txt, fund_val = format_funding_text(fund_info)
+        warn_f = " ⚠️" if (fund_val is not None and abs(fund_val) >= 0.05) else ""
 
         return (
             f"{warning}"
@@ -509,18 +587,21 @@ def build_alert_message(r, prem_map=None):
             f"📊 <b>التغير:</b> <b>{r['change']:+.2f}%</b>\n"
             f"🔥 <b>RVOL:</b> {r['rvol']:.2f}x\n"
             f"💰 <b>السيولة:</b> {format_money(r['volume'])}\n"
-            f"🔢 <b>الصفقات:</b> {r['trd']:,}"
-            f"{fund_txt}\n"
+            f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
+            f"💸 <b>Funding (حالي/تقديري):</b> {fund_txt}{warn_f}\n"
             f"💡 <i>انتظر تأكيد 15 دقيقة</i>"
         )
 
     else:  # 15m
-        strength_icon, strength_label = get_strength_icon(r["change_24h"])
+        strength_icon, _ = get_strength_icon(r["change_24h"])
         icon = "🚀" if r["type"] == "BUY" else "🩸"
         title = "اختراق صعودي مؤكد" if r["type"] == "BUY" else "كسر هبوطي مؤكد"
-        deriv = get_oi_funding(r["sym"], prem_info)
-        insight = interpret_oi_funding(deriv["oi_chg"], deriv["funding_val"], r["change"])
-        insight_line = f"\n🧭 <b>القراءة:</b> {insight}" if insight else ""
+
+        fund_info = get_funding_info(r["sym"], prem_info)
+        fund_txt, fund_val = format_funding_text(fund_info)
+        oi_info = get_oi_info(r["sym"])
+        insight = interpret_oi_funding(oi_info["oi_chg"], fund_val, r["change"])
+        insight_line = f"\n🧭 <b>القراءة:</b>\n{insight}" if insight else ""
 
         return (
             f"{warning}"
@@ -534,20 +615,25 @@ def build_alert_message(r, prem_map=None):
             f"💰 <b>السيولة (15د):</b> {format_money(r['volume'])}\n"
             f"📊 <b>السيولة (24س):</b> {format_money(r['vol_24h'])}\n"
             f"🔢 <b>الصفقات:</b> {r['trd']:,}\n"
-            f"🏦 <b>OI (5د):</b> {deriv['oi']}\n"
-            f"💸 <b>Funding (حالي/تقديري):</b> {deriv['funding']}"
+            f"🏦 <b>OI (5د):</b> {oi_info['oi']}\n"
+            f"💸 <b>Funding (حالي/تقديري):</b> {fund_txt}"
             f"{insight_line}"
         )
 
 
 def main():
-    print("🔥 بدء رادار الزخم v5.1 (تمويل حالي/تقديري + قراءة ذكية)...")
+    global OKX_SWAP_MAP
+
+    print("🔥 بدء رادار الزخم v5.2 (OKX funding الحالي/التقديري + قراءة ذكية)...")
     cache = load_cache()
     now = time.time()
 
-    # جلب خريطة التمويل الحالية لجميع العقود دفعة واحدة
+    OKX_SWAP_MAP = fetch_okx_swap_map()
+    print(f"🔗 تم تحميل {len(OKX_SWAP_MAP)} عقد دائم من OKX للربط الاحتياطي.")
+
     prem_map = fetch_premium_map()
-    print(f"💸 تم جلب التمويل الحالي/التقديري لـ {len(prem_map)} عقد دائم.")
+    if prem_map:
+        print(f"💸 تم جلب التمويل الحالي/التقديري لـ {len(prem_map)} عقد دائم من Binance.")
 
     tickers = safe_get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", timeout=15)
     if not tickers:

@@ -13,10 +13,8 @@ CACHE_FILE = "momentum_cache.json"
 BINANCE_SPOT = "https://data-api.binance.vision"
 BINANCE_FUTURES = "https://fapi.binance.com"
 OKX_BASE = "https://www.okx.com"
+GATE_BASE = "https://api.gateio.ws/api/v4"
 
-# ==========================================
-# ⚙️ الشروط الأساسية
-# ==========================================
 MIN_24H_CHANGE = 10.0
 MIN_24H_VOLUME = 2_000_000
 
@@ -93,7 +91,7 @@ BLACKLIST_TOKENS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.2"})
+session.headers.update({"User-Agent": "Mozilla/5.0 MomentumRadar/5.3"})
 
 BINANCE_FUTURES_ENABLED = True
 FUNDING_CACHE = {}
@@ -139,7 +137,7 @@ def send_telegram(message):
             )
         except:
             pass
-        time.sleep(1)
+        time.sleep(0.5)
 
 
 def format_money(amount):
@@ -232,7 +230,6 @@ def get_extreme_warning(change_24h):
 
 
 def fetch_okx_swap_map():
-    """خريطة جميع عقود OKX الدائمة بالـ USDT: base -> instId"""
     mapping = {}
     data = safe_get(f"{OKX_BASE}/api/v5/public/instruments", {"instType": "SWAP"}, timeout=10)
     if data and isinstance(data.get("data"), list):
@@ -245,7 +242,6 @@ def fetch_okx_swap_map():
 
 
 def get_okx_inst_and_ccy(symbol):
-    """يرجع (instId, ccy) المناسبين لعقد OKX من رمز Binance"""
     base = symbol[:-4] if symbol.endswith("USDT") else symbol
     candidates = [base]
     if base.startswith("1000000"):
@@ -258,17 +254,23 @@ def get_okx_inst_and_ccy(symbol):
     for c in candidates:
         if c in OKX_SWAP_MAP:
             return OKX_SWAP_MAP[c], c
-    for c in candidates:
-        inst = f"{c}-USDT-SWAP"
-        if inst in OKX_SWAP_MAP.values():
-            return inst, c
-
     ccy = candidates[-1] if len(candidates) > 1 else base
     return f"{ccy}-USDT-SWAP", ccy
 
 
+def get_gate_contract_candidates(symbol):
+    base = symbol[:-4] if symbol.endswith("USDT") else symbol
+    cands = [f"{base}_USDT"]
+    if base.startswith("1000000"):
+        cands.append(f"{base[7:]}_USDT")
+    if base.startswith("1000"):
+        cands.append(f"{base[4:]}_USDT")
+    if base.startswith("1M"):
+        cands.append(f"{base[2:]}_USDT")
+    return cands
+
+
 def fetch_premium_map():
-    """Binance Futures: يُجرّب مرة واحدة، وإذا كان محظوراً يتحول إلى OKX"""
     global BINANCE_FUTURES_ENABLED
     if not BINANCE_FUTURES_ENABLED:
         return {}
@@ -276,7 +278,7 @@ def fetch_premium_map():
     data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", timeout=6)
     if not isinstance(data, list) or len(data) == 0:
         BINANCE_FUTURES_ENABLED = False
-        print("ℹ️ Binance Futures (fapi) محظور جغرافياً من الخادم — سيتم استخدام OKX للتمويل و OI.")
+        print("ℹ️ Binance Futures (fapi) محظور جغرافياً من الخادم — سيتم استخدام OKX/Gate للتمويل و OI.")
         return {}
 
     prem_map = {}
@@ -296,18 +298,75 @@ def fetch_premium_map():
     return prem_map
 
 
+def get_gate_funding_and_oi(symbol):
+    """جلب التمويل و OI من Gate.io كبديل ثانٍ"""
+    fund_info = None
+    oi_res = None
+
+    for contract in get_gate_contract_candidates(symbol):
+        data = safe_get(f"{GATE_BASE}/futures/usdt/contracts/{contract}", timeout=8)
+        if isinstance(data, dict) and "funding_rate" in data:
+            try:
+                fr = float(data.get("funding_rate", 0) or 0) * 100
+            except:
+                fr = 0.0
+            nxt_fr = None
+            if data.get("funding_rate_indicative") not in (None, ""):
+                try:
+                    nxt_fr = float(data["funding_rate_indicative"]) * 100
+                except:
+                    nxt_fr = None
+            try:
+                nxt_apply = int(data.get("funding_next_apply", 0) or 0) * 1000
+            except:
+                nxt_apply = 0
+            fund_info = {"funding": fr, "next_funding": nxt_fr, "next_time": nxt_apply, "source": "Gate"}
+
+            # OI من نفس الاستجابة (قيمة بدون تغير)
+            oi_val = None
+            try:
+                if data.get("open_interest") not in (None, ""):
+                    oi_val = float(data["open_interest"])
+            except:
+                oi_val = None
+
+            # محاولة جلب تغير OI 5د من contract_stats
+            oi_text = None
+            oi_chg = None
+            stats = safe_get(f"{GATE_BASE}/futures/usdt/contract_stats", {
+                "contract": contract, "interval": "5m", "limit": 2
+            }, timeout=8)
+            if isinstance(stats, list) and len(stats) >= 2:
+                try:
+                    s_sorted = sorted(stats, key=lambda x: x.get("time", 0))
+                    old_oi = float(s_sorted[-2]["open_interest"])
+                    new_oi = float(s_sorted[-1]["open_interest"])
+                    if old_oi > 0:
+                        chg = ((new_oi - old_oi) / old_oi) * 100
+                        oi_chg = chg
+                        oi_text = f"{new_oi:,.0f} ({chg:+.2f}%)"
+                except:
+                    pass
+
+            if oi_text is None and oi_val is not None and oi_val > 0:
+                oi_text = f"{oi_val:,.0f}"
+
+            oi_res = {"oi": oi_text or "غير متوفر", "oi_chg": oi_chg, "source": "Gate"}
+            break
+
+    return fund_info, oi_res
+
+
 def get_funding_info(symbol, prem_info=None):
-    """جلب التمويل الحالي/التقديري مع الكاش ومع بديل OKX"""
     if symbol in FUNDING_CACHE:
         return FUNDING_CACHE[symbol]
-
     if prem_info:
         FUNDING_CACHE[symbol] = prem_info
         return prem_info
 
     info = None
 
-    # 1) OKX أولاً إذا كان Binance Futures محظوراً
+    # 1) OKX (المصدر الأساسي حالياً)
     if not BINANCE_FUTURES_ENABLED:
         inst_id, _ = get_okx_inst_and_ccy(symbol)
         data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id}, timeout=8)
@@ -328,7 +387,7 @@ def get_funding_info(symbol, prem_info=None):
                 ft = 0
             info = {"funding": fr, "next_funding": nxt_fr, "next_time": ft, "source": "OKX"}
 
-    # 2) Binance Futures لو متاح
+    # 2) Binance Futures إن كان متاحاً
     if info is None and BINANCE_FUTURES_ENABLED:
         fr_data = safe_get(f"{BINANCE_FUTURES}/fapi/v1/premiumIndex", {"symbol": symbol}, timeout=8)
         if isinstance(fr_data, dict) and "lastFundingRate" in fr_data:
@@ -339,26 +398,14 @@ def get_funding_info(symbol, prem_info=None):
             except:
                 pass
 
-    # 3) OKX احتياطي أخير
-    if info is None:
-        inst_id, _ = get_okx_inst_and_ccy(symbol)
-        data = safe_get(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": inst_id}, timeout=8)
-        if data and isinstance(data.get("data"), list) and len(data["data"]) > 0:
-            item = data["data"][0]
-            try:
-                fr = float(item.get("fundingRate", 0) or 0) * 100
-            except:
-                fr = 0.0
-            nxt_raw = item.get("nextFundingRate")
-            try:
-                nxt_fr = float(nxt_raw) * 100 if nxt_raw not in (None, "") else None
-            except:
-                nxt_fr = None
-            try:
-                ft = int(item.get("fundingTime", 0) or 0)
-            except:
-                ft = 0
-            info = {"funding": fr, "next_funding": nxt_fr, "next_time": ft, "source": "OKX"}
+    # 3) Gate.io كاحتياطي ثانٍ
+    gate_fund, gate_oi = None, None
+    if info is None or symbol not in OI_CACHE or OI_CACHE[symbol]["oi"] == "غير متوفر":
+        gate_fund, gate_oi = get_gate_funding_and_oi(symbol)
+        if info is None and gate_fund:
+            info = gate_fund
+        if gate_oi and (symbol not in OI_CACHE or OI_CACHE[symbol]["oi"] == "غير متوفر"):
+            OI_CACHE[symbol] = gate_oi
 
     FUNDING_CACHE[symbol] = info
     return info
@@ -383,8 +430,7 @@ def format_funding_text(info):
 
 
 def get_oi_info(symbol):
-    """OI بتغير 5د: Binance إن توفر، وإلا OKX"""
-    if symbol in OI_CACHE:
+    if symbol in OI_CACHE and OI_CACHE[symbol]["oi"] != "غير متوفر":
         return OI_CACHE[symbol]
 
     oi_text = "غير متوفر"
@@ -422,25 +468,34 @@ def get_oi_info(symbol):
         except:
             pass
 
+    if oi_text == "غير متوفر":
+        _, gate_oi = get_gate_funding_and_oi(symbol)
+        if gate_oi:
+            oi_text = gate_oi["oi"]
+            oi_chg = gate_oi["oi_chg"]
+
     res = {"oi": oi_text, "oi_chg": oi_chg}
     OI_CACHE[symbol] = res
     return res
 
 
-def interpret_oi_funding(oi_chg, funding, price_chg):
-    """قراءة منفصلة وواضحة لـ OI×السعر ثم Funding"""
+def interpret_oi_funding(oi_chg, funding, price_chg, level="15m"):
     lines = []
 
-    if oi_chg is not None and price_chg is not None:
-        up = price_chg > 0
-        if up and oi_chg > 0:
-            lines.append("🟢 OI يرتفع مع الصعود: أموال شرائية جديدة تدعم الحركة")
-        elif up and oi_chg < 0:
-            lines.append("🟡 OI ينخفض مع الصعود: إغلاق شورتات (Short Squeeze)")
-        elif (not up) and oi_chg > 0:
-            lines.append("🔴 OI يرتفع مع الهبوط: مراكز بيع جديدة تدعم الهبوط")
-        elif (not up) and oi_chg < 0:
-            lines.append("🟡 OI ينخفض مع الهبوط: تصفية/إغلاق لونجات (Long Squeeze)")
+    # قراءة OI×السعر فقط لفريمات قصيرة (5د/15د) لأن OI مقاس على 5د
+    if level in ("5m", "15m") and oi_chg is not None and price_chg is not None:
+        if abs(oi_chg) < 0.15:
+            lines.append("⚪ OI مستقر (لا تغير مؤثر في 5د)")
+        else:
+            up = price_chg > 0
+            if up and oi_chg > 0:
+                lines.append("🟢 OI يرتفع مع الصعود: أموال شرائية جديدة تدعم الحركة")
+            elif up and oi_chg < 0:
+                lines.append("🟡 OI ينخفض مع الصعود: إغلاق شورتات (Short Squeeze)")
+            elif (not up) and oi_chg > 0:
+                lines.append("🔴 OI يرتفع مع الهبوط: مراكز بيع جديدة تدعم الهبوط")
+            elif (not up) and oi_chg < 0:
+                lines.append("🟡 OI ينخفض مع الهبوط: تصفية/إغلاق لونجات (Long Squeeze)")
 
     if funding is not None:
         if funding >= 0.10:
@@ -458,7 +513,7 @@ def interpret_oi_funding(oi_chg, funding, price_chg):
 
 
 def get_klines(symbol, interval, limit=20):
-    time.sleep(0.05)
+    time.sleep(0.01)
     try:
         data = safe_get(f"{BINANCE_SPOT}/api/v3/klines", {
             "symbol": symbol, "interval": interval, "limit": limit
@@ -484,10 +539,11 @@ def scan_symbol(symbol, ticker_info, cache, now):
         is_top_coin = base in TOP_COINS
         mult = TOP_COIN_MULT if is_top_coin else 1.0
 
+        # 24h cooldown = 4 ساعات
         if abs(change_24h) >= MIN_24H_CHANGE * mult and vol_24h >= MIN_24H_VOLUME * mult:
             fp_key = f"24h_{symbol}"
             last_sent = cache.get(fp_key, 0)
-            if now - last_sent > 3600:
+            if now - last_sent > 14400:
                 alert_type = "BUY" if change_24h > 0 else "SELL"
                 alerts.append({
                     "level": "24h", "sym": symbol, "type": alert_type,
@@ -556,7 +612,8 @@ def build_alert_message(r, prem_map=None):
         fund_info = get_funding_info(r["sym"], prem_info)
         fund_txt, fund_val = format_funding_text(fund_info)
         oi_info = get_oi_info(r["sym"])
-        insight = interpret_oi_funding(oi_info["oi_chg"], fund_val, r["change"])
+        # لا نطبق قراءة OI×السعر على 24س لأن OI مقاس 5د
+        insight = interpret_oi_funding(None, fund_val, r["change"], level="24h")
         insight_line = f"\n🧭 <b>القراءة:</b>\n{insight}" if insight else ""
 
         return (
@@ -600,7 +657,7 @@ def build_alert_message(r, prem_map=None):
         fund_info = get_funding_info(r["sym"], prem_info)
         fund_txt, fund_val = format_funding_text(fund_info)
         oi_info = get_oi_info(r["sym"])
-        insight = interpret_oi_funding(oi_info["oi_chg"], fund_val, r["change"])
+        insight = interpret_oi_funding(oi_info["oi_chg"], fund_val, r["change"], level="15m")
         insight_line = f"\n🧭 <b>القراءة:</b>\n{insight}" if insight else ""
 
         return (
@@ -624,7 +681,7 @@ def build_alert_message(r, prem_map=None):
 def main():
     global OKX_SWAP_MAP
 
-    print("🔥 بدء رادار الزخم v5.2 (OKX funding الحالي/التقديري + قراءة ذكية)...")
+    print("🔥 بدء رادار الزخم v5.3 (OKX + Gate + ترتيب الأولويات)...")
     cache = load_cache()
     now = time.time()
 
@@ -665,9 +722,7 @@ def main():
     valid.sort(key=lambda x: float(x["info"].get("quoteVolume", 0)), reverse=True)
     print(f"🔍 جاري فحص {len(valid)} عملة (استُبعد {skipped_stocks} سهم xStock)...")
 
-    alerts_sent = 0
-    total_found = 0
-
+    collected = []
     with ThreadPoolExecutor(max_workers=8) as ex:
         futures = {
             ex.submit(scan_symbol, v["symbol"], v["info"], cache, now): v["symbol"]
@@ -678,15 +733,28 @@ def main():
             if not res:
                 continue
             for r in res:
-                total_found += 1
                 if r["fp"] in cache:
                     continue
+                collected.append(r)
 
-                msg = build_alert_message(r, prem_map)
-                send_telegram(msg)
-                cache[r["fp"]] = now
-                alerts_sent += 1
-                time.sleep(1.5)
+    # ترتيب الأولويات: 15د المؤكد ← 5د المبكر ← 24س
+    level_priority = {"15m": 0, "5m": 1, "24h": 2}
+    collected.sort(key=lambda x: (
+        level_priority.get(x["level"], 9),
+        -abs(x.get("change", 0))
+    ))
+
+    alerts_sent = 0
+    total_found = len(collected)
+
+    for r in collected:
+        if r["fp"] in cache:
+            continue
+        msg = build_alert_message(r, prem_map)
+        send_telegram(msg)
+        cache[r["fp"]] = now
+        alerts_sent += 1
+        time.sleep(0.8)
 
     save_cache(cache)
 

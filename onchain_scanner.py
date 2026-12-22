@@ -24,6 +24,7 @@ RVOL_5M_MIN = float(os.getenv("RVOL_5M_MIN", "2.0"))
 CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 CONTEXT_ENABLED = os.getenv("CONTEXT_ENABLED", "1") == "1"
 
+# استبعاد العملات المستقرة
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"
 }
@@ -31,9 +32,18 @@ EXCLUDED_BASES = {
 last_alert_ts = {}
 prev_oi = {}
 
+# ===== إصلاح اتجاه النص المختلط =====
+LTR = "\u200e"
+
+
+def ltr(s):
+    """تغليف النص اللاتيني/الأرقام بعلامة LRM لتظهر بشكل صحيح وسط العربية."""
+    return f"{LTR}{s}{LTR}"
+
+
 # ===== جلسة تيليجرام منفصلة =====
 _tg_session = requests.Session()
-_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.0"})
+_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.1"})
 
 # ===== جلسة لكل خيط لطلبات Binance =====
 _local = threading.local()
@@ -42,7 +52,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.0"})
+        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.1"})
         _local.session = s
     return _local.session
 
@@ -176,16 +186,16 @@ def price_change_from_klines(kl):
 
 
 def context_line(label, chg, rvol, oi, long_r, short_r):
-    """بناء سطر سياق بالعربية."""
+    """بناء سطر سياق بالعربية مع تصحيح اتجاه الأرقام."""
     parts = []
     if chg is not None:
-        parts.append(f"{chg:+.2f}%")
+        parts.append(ltr(f"{chg:+.2f}%"))
     if rvol is not None:
-        parts.append(f"RVOL {rvol:.2f}x")
+        parts.append(ltr(f"RVOL {rvol:.2f}x"))
     if oi is not None:
-        parts.append(f"OI {oi:+.2f}%")
+        parts.append(ltr(f"OI {oi:+.2f}%"))
     if long_r is not None and short_r is not None:
-        parts.append(f"👥 {long_r * 100:.0f}/{short_r * 100:.0f}")
+        parts.append(f"👥 {ltr(f'{long_r * 100:.0f}/{short_r * 100:.0f}')}")
     return f"{label}: " + " | ".join(parts) if parts else None
 
 
@@ -223,30 +233,30 @@ def check_symbol(ticker: dict, funding_map: dict):
         c = float(kl5[-1][4])
         chg_5m = ((c - o) / o * 100.0) if o else None
         if chg_5m is not None and abs(chg_5m) >= MOVE_5M_PCT:
-            reasons.append(f"⚡ حركة 5د {chg_5m:+.2f}%")
+            reasons.append(f"⚡ حركة 5د {ltr(f'{chg_5m:+.2f}%')}")
 
     rvol_5m = rvol_from_klines(kl5, completed=True) if kl5 else None
     if rvol_5m is not None and rvol_5m >= RVOL_5M_MIN:
-        reasons.append(f"📊 RVOL 5د {rvol_5m:.2f}x")
+        reasons.append(f"📊 RVOL 5د {ltr(f'{rvol_5m:.2f}x')}")
 
     # ===== 2) قفزة OI =====
     if oi_chg_prev is not None and oi_chg_prev >= OI_SPIKE_PCT:
-        reasons.append(f"📈 قفزة OI {oi_chg_prev:+.2f}%")
+        reasons.append(f"📈 قفزة OI {ltr(f'{oi_chg_prev:+.2f}%')}")
 
     # ===== 3) التمويل المرتفع =====
     if abs(funding) >= HIGH_FUNDING_ABS:
         if funding >= 0:
-            reasons.append(f"🔥 تمويل موجب {funding * 100:+.4f}%")
+            reasons.append(f"🔥 تمويل موجب {ltr(f'{funding * 100:+.4f}%')}")
         else:
-            reasons.append(f"🧊 تمويل سالب {funding * 100:+.4f}%")
+            reasons.append(f"🧊 تمويل سالب {ltr(f'{funding * 100:+.4f}%')}")
 
     # ===== 4) ازدحام الحسابات (شراء/بيع) =====
     long5, short5 = get_long_short_ratio(sym, "5m")
     if long5 is not None:
         if long5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام شرائي {long5 * 100:.0f}%")
+            reasons.append(f"👥 ازدحام شرائي {ltr(f'{long5 * 100:.0f}%')}")
         elif short5 is not None and short5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام بيعي {short5 * 100:.0f}%")
+            reasons.append(f"👥 ازدحام بيعي {ltr(f'{short5 * 100:.0f}%')}")
 
     # ===== أي شرط واحد يكفي للإرسال =====
     if not reasons:
@@ -287,13 +297,13 @@ def check_symbol(ticker: dict, funding_map: dict):
 
     # ===== بناء الرسالة النهائية بالعربية =====
     lines = [
-        f"{icon} <b>{sym}</b> | السعر: <code>${price}</code>",
+        f"{icon} <b>{ltr(sym)}</b> | السعر: <code>{ltr(f'${price}')}</code>",
         f"المحفزات: {' • '.join(reasons)}",
-        f"التمويل: <code>{funding * 100:+.4f}%</code> | حجم 24س: <code>${qvol / 1e6:.1f}M</code>",
+        f"التمويل: <code>{ltr(f'{funding * 100:+.4f}%')}</code> | حجم 24س: <code>{ltr(f'${qvol / 1e6:.1f}M')}</code>",
     ]
     if long5 is not None and short5 is not None:
         lines.append(
-            f"👥 حسابات 5د (شراء/بيع): <code>{long5 * 100:.0f}% / {short5 * 100:.0f}%</code>"
+            f"👥 حسابات 5د (شراء/بيع): <code>{ltr(f'{long5 * 100:.0f}% / {short5 * 100:.0f}%')}</code>"
         )
     if ctx_lines:
         lines.extend(ctx_lines)

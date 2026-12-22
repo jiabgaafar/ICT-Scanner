@@ -13,9 +13,13 @@ KOTE_API_KEY = os.getenv("KOTE_API_KEY", "").strip()
 CHANNEL_NAME = os.getenv("CHANNEL_NAME", "Crypto Whale Sniper🐋").strip()
 BOT_NAME = "أون تشين BTC"
 
-CACHE_FILE = "onchain_btc_cache.json"
+CACHE_FILE = os.getenv("CACHE_FILE", "onchain_btc_cache.json").strip()
 BINANCE_SPOT = "https://data-api.binance.vision"
 OKX_BASE = "https://www.okx.com"
+
+# وضع التشغيل: 0 = مستمر 24/7 (Railway)، 1 = دورة واحدة ثم خروج (GitHub Actions)
+RUN_ONCE = os.getenv("RUN_ONCE", "0").strip() == "1"
+LOOP_INTERVAL_SEC = int(os.getenv("LOOP_INTERVAL_SEC", "300"))
 
 # ====== عتبات التنبيه ======
 NETFLOW_ALERT_BTC = 3000       # BTC
@@ -46,7 +50,7 @@ TRIGGER_LABELS = {
 }
 
 session = requests.Session()
-session.headers.update({"User-Agent": "Mozilla/5.0 OnChainBTC/8.2"})
+session.headers.update({"User-Agent": "Mozilla/5.0 OnChainBTC/8.3"})
 DEBUG = os.getenv("DEBUG", "").strip() == "1"
 
 
@@ -56,6 +60,8 @@ def safe_get(url, params=None, timeout=10):
         res = session.get(url, params=params, timeout=timeout)
         if res.status_code == 200:
             return res.json()
+        if DEBUG:
+            print(f"⚠️ HTTP {res.status_code} from {url}")
     except Exception as e:
         if DEBUG:
             print(f"⚠️ safe_get: {e}")
@@ -66,24 +72,32 @@ def send_telegram(message):
     if not BOT_TOKEN or not CHAT_IDS:
         return False
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    ok = False
+    any_ok = False
     for cid in CHAT_IDS:
+        payload = {
+            "chat_id": cid,
+            "text": message,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
         try:
-            payload = {
-                "chat_id": cid,
-                "text": message,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            }
             res = session.post(url, json=payload, timeout=15)
             if res.status_code == 429:
-                time.sleep(res.json().get("parameters", {}).get("retry_after", 5))
-                session.post(url, json=payload, timeout=15)
-            ok = True
+                retry_after = 5
+                try:
+                    retry_after = float(res.json().get("parameters", {}).get("retry_after", 5))
+                except Exception:
+                    pass
+                time.sleep(retry_after)
+                res = session.post(url, json=payload, timeout=15)
+            if res.status_code == 200:
+                any_ok = True
+            elif DEBUG:
+                print(f"⚠️ Telegram {cid}: HTTP {res.status_code} - {res.text[:200]}")
         except Exception as e:
-            print(f"❌ فشل الإرسال: {e}")
+            print(f"❌ فشل الإرسال إلى {cid}: {e}")
         time.sleep(1.5)
-    return ok
+    return any_ok
 
 
 def format_money(amount):
@@ -135,16 +149,17 @@ def format_countdown(next_ms):
 def load_cache():
     if os.path.exists(CACHE_FILE):
         try:
-            with open(CACHE_FILE, "r") as f:
-                return json.load(f)
-        except:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
             return {}
     return {}
 
 
 def save_cache(cache):
     try:
-        with open(CACHE_FILE, "w") as f:
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(cache, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"⚠️ save_cache: {e}")
@@ -152,11 +167,11 @@ def save_cache(cache):
 
 def should_alert(key, cache, now):
     last = cache.get("alerts", {}).get(key, 0)
-    return now - last >= COOLDOWNS.get(key, 1800)
+    return (now - last) >= COOLDOWNS.get(key, 1800)
 
 
 def mark_alert(key, cache, now):
-    if "alerts" not in cache:
+    if "alerts" not in cache or not isinstance(cache["alerts"], dict):
         cache["alerts"] = {}
     cache["alerts"][key] = now
 
@@ -194,7 +209,7 @@ def extract_whale(whale_data):
             if k in whale_data and whale_data[k] not in (None, ""):
                 try:
                     return float(whale_data[k])
-                except:
+                except Exception:
                     pass
         return None
 
@@ -206,8 +221,8 @@ def get_btc_price_fallback():
     data = safe_get(f"{BINANCE_SPOT}/api/v3/ticker/24hr", {"symbol": "BTCUSDT"}, timeout=10)
     if isinstance(data, dict):
         try:
-            return float(data.get("lastPrice", 0))
-        except:
+            return float(data.get("lastPrice", 0) or 0)
+        except Exception:
             pass
     return 0.0
 
@@ -223,10 +238,10 @@ def get_btc_rvol(interval="15m", limit=20):
         o = float(c[1])
         cl = float(c[4])
         v = float(c[7])
-        chg = ((cl - o) / o) * 100 if o > 0 else 0
+        chg = ((cl - o) / o) * 100 if o > 0 else 0.0
         prev = klines[:-2]
-        avg = sum(float(x[7]) for x in prev) / len(prev) if prev else 0
-        rvol = v / avg if avg > 0 else 0
+        avg = sum(float(x[7]) for x in prev) / len(prev) if prev else 0.0
+        rvol = v / avg if avg > 0 else 0.0
         return {"rvol": rvol, "vol_usd": v, "change": chg, "close": cl, "interval": interval}
     except Exception as e:
         if DEBUG:
@@ -235,7 +250,6 @@ def get_btc_rvol(interval="15m", limit=20):
 
 
 def get_btc_oi_okx():
-    """يجلب OI بالدولار + نسبة التغير 5د من Rubik، والكمية بالبيتكوين من public/open-interest"""
     res = {"oi_usd": None, "oi_btc": None, "oi_chg": None}
 
     rubik = safe_get(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume", {
@@ -247,7 +261,7 @@ def get_btc_oi_okx():
             new_oi = float(rows[0][1])
             old_oi = float(rows[1][1])
             res["oi_usd"] = new_oi
-            res["oi_chg"] = ((new_oi - old_oi) / old_oi) * 100 if old_oi > 0 else 0
+            res["oi_chg"] = ((new_oi - old_oi) / old_oi) * 100 if old_oi > 0 else 0.0
         except Exception as e:
             if DEBUG:
                 print(f"⚠️ OI rubik error: {e}")
@@ -347,10 +361,8 @@ def interpret_combined(net_btc, oi_chg, funding, rvol, change_15m,
     return "\n".join(lines)
 
 
-# ====== التشغيل ======
-def main():
-    print(f"⛓️ بدء بوت {BOT_NAME} v8.2...")
-
+# ====== دورة الفحص ======
+def run_once():
     if not KOTE_API_KEY:
         print("❌ KOTE_API_KEY غير موجود")
         return
@@ -359,7 +371,7 @@ def main():
     cache = load_cache()
     kc = init_kotecharts()
 
-    # ===== 1) On-chain =====
+    # 1) On-chain
     netflow_data = kc_latest(kc, "exchange-netflow") if kc else {}
     reserve_data = kc_latest(kc, "exchange-reserve") if kc else {}
     whale_data = kc_latest(kc, "whale-accumulation-score") if kc else {}
@@ -369,18 +381,18 @@ def main():
     if netflow_data:
         try:
             net_btc = float(netflow_data.get("exNetBtc", 0))
-        except:
+        except Exception:
             net_btc = None
         try:
             price_usd = float(netflow_data.get("usd", 0) or 0)
-        except:
+        except Exception:
             price_usd = 0.0
 
     reserve_btc = None
     if reserve_data:
         try:
             reserve_btc = float(reserve_data.get("reserve", reserve_data.get("exReserveBtc", 0)))
-        except:
+        except Exception:
             reserve_btc = None
 
     b_10k, b_1k, b_100 = extract_whale(whale_data)
@@ -391,7 +403,7 @@ def main():
     if price_usd <= 0:
         price_usd = get_btc_price_fallback()
 
-    # ===== 2) المشتقات =====
+    # 2) المشتقات
     oi_data = get_btc_oi_okx()
     fund_data = get_btc_funding_okx()
     rvol_data = get_btc_rvol("15m", 20)
@@ -403,14 +415,14 @@ def main():
         print("❌ لا توجد بيانات متاحة من أي مصدر — إلغاء الإرسال")
         return
 
-    # ===== 3) التغيرات عن آخر قراءة =====
+    # 3) التغيرات عن آخر قراءة
     chgs = {}
     if reserve_btc is not None and cache.get("reserve_btc"):
         chgs["reserve_pct"] = (reserve_btc - cache["reserve_btc"]) / cache["reserve_btc"] * 100
     if whale_total is not None and cache.get("whale_total"):
         chgs["whale_pct"] = (whale_total - cache["whale_total"]) / cache["whale_total"] * 100
 
-    # ===== 4) القراءة المركبة =====
+    # 4) القراءة المركبة
     change_15m = rvol_data["change"] if rvol_data else None
     combined = interpret_combined(
         net_btc=net_btc,
@@ -422,7 +434,7 @@ def main():
         whale_chg_pct=chgs.get("whale_pct"),
     )
 
-    # ===== 5) قرار الإرسال =====
+    # 5) قرار الإرسال
     triggers = []
     if oi_data and oi_data["oi_chg"] is not None and abs(oi_data["oi_chg"]) >= OI_ALERT_PCT and should_alert("oi", cache, now):
         triggers.append("OI")
@@ -443,7 +455,7 @@ def main():
 
     should_send = bool(triggers) or is_manual or need_periodic or not cache
 
-    # ===== 6) بناء الرسالة =====
+    # 6) بناء الرسالة
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     onchain_lines = []
@@ -512,16 +524,17 @@ def main():
     if combined:
         msg += "\n🧭 <b>القراءة المركبة:</b>\n" + combined
 
-    # ===== 7) الإرسال =====
+    # 7) الإرسال
     if should_send:
         if send_telegram(msg):
             print(f"🎉 تم إرسال التقرير. Triggers: {triggers}")
+            cache["last_report"] = now
         else:
             print("⚠️ فشل الإرسال")
     else:
         print("ℹ️ لا توجد تغييرات جوهرية — سيُرسل دورياً كل 4 ساعات.")
 
-    # ===== 8) تحديث الكاش =====
+    # 8) تحديث الكاش
     cache["last_run"] = now
     if net_btc is not None:
         cache["net_btc"] = net_btc
@@ -541,10 +554,23 @@ def main():
     for t in triggers:
         mark_alert(t.lower(), cache, now)
 
-    if should_send:
-        cache["last_report"] = now
-
     save_cache(cache)
+
+
+def main():
+    mode_label = "دورة واحدة" if RUN_ONCE else f"مستمر (كل {LOOP_INTERVAL_SEC}ث)"
+    print(f"⛓️ بدء بوت {BOT_NAME} v8.3 — الوضع: {mode_label}")
+
+    if RUN_ONCE:
+        run_once()
+        return
+
+    while True:
+        try:
+            run_once()
+        except Exception as e:
+            print(f"❌ خطأ غير متوقع في الدورة: {e}")
+        time.sleep(max(10, LOOP_INTERVAL_SEC))
 
 
 if __name__ == "__main__":

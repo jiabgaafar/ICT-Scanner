@@ -45,7 +45,7 @@ def code_ltr(s):
 
 
 _tg_session = requests.Session()
-_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/5.0"})
+_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/6.0"})
 
 _local = threading.local()
 
@@ -53,7 +53,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/5.0"})
+        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/6.0"})
         _local.session = s
     return _local.session
 
@@ -204,20 +204,13 @@ def context_line(label, chg, rvol, oi, long_r, short_r):
 def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
                       chg_15m, oi_15m, long15, short15,
                       chg_1h, oi_1h, long1h, short1h):
-    # 1) اتجاه مركب (وزن متساوٍ للفترات المتاحة)
-    vals = []
-    if chg_5m is not None:
-        vals.append(chg_5m)
-    if chg_15m is not None:
-        vals.append(chg_15m)
-    if chg_1h is not None:
-        vals.append(chg_1h)
+    # 1) اتجاه مركب
+    vals = [x for x in (chg_5m, chg_15m, chg_1h) if x is not None]
     trend = sum(vals) / len(vals) if vals else 0.0
-
     dir_up = trend > 0.1
     dir_down = trend < -0.1
 
-    # 2) ازدحام الحسابات (فقط عند 75%+)
+    # 2) ازدحام الحسابات
     long_crowded = any(x is not None and x >= CROWDED_RATIO for x in (long5, long15, long1h))
     short_crowded = any(x is not None and x >= CROWDED_RATIO for x in (short5, short15, short1h))
 
@@ -232,7 +225,6 @@ def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
 
     high_vol = rvol_5m is not None and rvol_5m >= RVOL_5M_MIN
 
-    # 4) تسمية المصدر بدقة
     if long_crowded:
         crowding_label = "ازدحام شرائي"
     elif short_crowded:
@@ -242,9 +234,9 @@ def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
     elif high_neg_funding:
         crowding_label = "تمويل سالب متطرف"
     else:
-        crowding_label = "تمويل متطرف"
+        crowding_label = ""
 
-    # === حالات السكويز / التصفية (اتجاه + انخفاض OI) ===
+    # === حالات السكويز / التصفية ===
     if dir_up and oi_down:
         if high_neg_funding or short_crowded:
             return "🟢 <b>تصفية شورت / تغطية بيعية:</b> السعر يصعد مع انخفاض OI وتمويل سالب/حسابات بيعية؛ البائعون يغلقون مراكزهم إجبارياً."
@@ -257,28 +249,45 @@ def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
 
     # === حالات الترند الحقيقي (اتجاه + ارتفاع OI) ===
     if dir_up and oi_up:
+        if high_neg_funding:
+            return "🔥 <b>صعود مع ضغط بيعي شديد (وقود سكويز):</b> السعر و OI يرتفعان رغم تمويل سالب متطرف؛ شورتات جديدة تُفتح ويتم امتصاصها — أي استمرار للصعود قد يفجّر سكويز."
         if high_vol:
             return "🟢 <b>احتمال شراء اندفاعي:</b> صعود مدعوم بحجم مرتفع وزيادة OI (أموال جديدة تدخل شراءً)."
         return "🟢 <b>صعود مدعوم بفتح مراكز:</b> OI يرتفع مع السعر؛ استمرار محتمل إذا حافظ الحجم."
 
     if dir_down and oi_up:
+        if high_pos_funding:
+            return "🔥 <b>هبوط مع ضغط شرائي شديد (وقود تصفية لونج):</b> السعر يهبط و OI يرتفع رغم تمويل موجب متطرف؛ شرائيون جدد يدخلون في اتجاه معاكس — خطر تصفية جماعية."
         if high_vol:
             return "🔴 <b>احتمال بيع اندفاعي:</b> هبوط مدعوم بحجم مرتفع وزيادة OI (شورتات جديدة تدخل بيعاً)."
         return "🔴 <b>ضغط بيعي بفتح مراكز:</b> OI يرتفع مع هبوط السعر؛ بائعون جدد يدخلون السوق."
 
-    # === حالات الازدحام / التمويل المتطرف مع اتجاه ===
+    # === ازدحام/تمويل متطرف مع اتجاه واضح ===
     if dir_up and (long_crowded or high_pos_funding):
         return f"⚠️ <b>{crowding_label} مع صعود:</b> الاتجاه صاعد لكن مع ازدحام/تمويل موجب؛ خطر تصفية لونج عند أي انعكاس مفاجئ."
 
     if dir_down and (short_crowded or high_neg_funding):
         return f"🧊 <b>{crowding_label} مع هبوط:</b> ضغط بيعي/تمويل سالب؛ لا تطارد البيع، وراقب ارتداداً لتصفية شورت."
 
-    # === حالات خاصة: تمويل متطرف + اتجاه بدون OI واضح ===
+    # === حالات التمويل المتطرف بدون OI واضح ===
     if dir_up and high_neg_funding and not oi_up:
         return "🟢 <b>ضغط شورت محتمل:</b> تمويل سالب متطرف مع صعود السعر؛ قد يتحول إلى سكويز إذا استمر الشراء."
 
     if dir_down and high_pos_funding and not oi_up:
         return "🔴 <b>خطر تصفية لونج محتمل:</b> تمويل موجب متطرف مع هبوط السعر؛ المراكز الشرائية تحت الضغط."
+
+    # === حالات الازدحام أو التمويل المتطرف مع هدوء الاتجاه/OI ===
+    if long_crowded:
+        return "👥 <b>ازدحام شرائي بلا زخم واضح:</b> أغلبية الحسابات شرائية لكن السعر وOI هادئان؛ راقب كسراً صعودياً بتأكيد الحجم أو ارتداداً خادعاً (فخ)."
+
+    if short_crowded:
+        return "👥 <b>ازدحام بيعي بلا زخم واضح:</b> أغلبية الحسابات بيعية لكن السعر وOI هادئان؛ راقب كسراً هابطاً أو سكويز شورت عند أي ارتداد."
+
+    if high_neg_funding:
+        return "🧊 <b>تمويل سالب متطرف مع هدوء سعري/OI:</b> البائعون يدفعون تكلفة عالية؛ راقب ارتداداً أو إشارة دخول شراء لتصفية شورت."
+
+    if high_pos_funding:
+        return "🔥 <b>تمويل موجب متطرف مع هدوء سعري/OI:</b> الشرائيون يدفعون تكلفة عالية؛ راقب هبوطاً أو إشارة بيع لتصفية لونج."
 
     # === RVOL فقط ===
     if high_vol:
@@ -411,7 +420,7 @@ def check_symbol(ticker: dict, funding_map: dict):
 
 
 def main():
-    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v5) يعمل الآن.")
+    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v6) يعمل الآن.")
     while True:
         started = time.time()
         try:

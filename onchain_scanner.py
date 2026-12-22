@@ -24,7 +24,6 @@ RVOL_5M_MIN = float(os.getenv("RVOL_5M_MIN", "2.0"))
 CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 CONTEXT_ENABLED = os.getenv("CONTEXT_ENABLED", "1") == "1"
 
-# استبعاد العملات المستقرة
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"
 }
@@ -32,27 +31,28 @@ EXCLUDED_BASES = {
 last_alert_ts = {}
 prev_oi = {}
 
-# ===== إصلاح اتجاه النص المختلط =====
 LTR = "\u200e"
 
 
 def ltr(s):
-    """تغليف النص اللاتيني/الأرقام بعلامة LRM لتظهر بشكل صحيح وسط العربية."""
     return f"{LTR}{s}{LTR}"
 
 
-# ===== جلسة تيليجرام منفصلة =====
-_tg_session = requests.Session()
-_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.1"})
+def code_ltr(s):
+    """كتلة LTR آمنة لتيليجرام لمنع انكسار الأسطر وقلب الإشارات."""
+    return f"<code>{LTR}{s}{LTR}</code>"
 
-# ===== جلسة لكل خيط لطلبات Binance =====
+
+_tg_session = requests.Session()
+_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/4.0"})
+
 _local = threading.local()
 
 
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/3.1"})
+        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/4.0"})
         _local.session = s
     return _local.session
 
@@ -94,7 +94,6 @@ def is_valid_usdt_perp(symbol: str) -> bool:
 
 
 def get_funding_map():
-    """جلب معدلات التمويل لكل الرموز دفعة واحدة."""
     try:
         premium = fetch_json("/fapi/v1/premiumIndex")
         return {
@@ -124,7 +123,6 @@ def get_klines(symbol: str, interval: str, limit: int = 22):
 
 
 def get_long_short_ratio(symbol: str, period: str):
-    """نسبة الحسابات الشرائية/البيعية (بديل عدد المتداولين)."""
     try:
         d = fetch_json("/futures/data/globalLongShortAccountRatio", {
             "symbol": symbol, "period": period, "limit": 1
@@ -137,7 +135,6 @@ def get_long_short_ratio(symbol: str, period: str):
 
 
 def get_oi_change(symbol: str, period: str):
-    """تغير OI خلال الفترة المحددة (15m أو 1h)."""
     try:
         d = fetch_json("/futures/data/openInterestHist", {
             "symbol": symbol, "period": period, "limit": 2
@@ -153,12 +150,11 @@ def get_oi_change(symbol: str, period: str):
 
 
 def rvol_from_klines(kl, completed: bool = True):
-    """حساب RVOL من الشموع (يقارن آخر شمعة مكتملة بمتوسط 20 شمعة سابقة)."""
     if not kl or len(kl) < 21:
         return None
     try:
         if completed:
-            cur = float(kl[-2][7])  # حجم الشمعة المكتملة الأخيرة
+            cur = float(kl[-2][7])
             prev_vols = [float(k[7]) for k in kl[-22:-2]]
         else:
             cur = float(kl[-1][7])
@@ -186,17 +182,95 @@ def price_change_from_klines(kl):
 
 
 def context_line(label, chg, rvol, oi, long_r, short_r):
-    """بناء سطر سياق بالعربية مع تصحيح اتجاه الأرقام."""
     parts = []
     if chg is not None:
-        parts.append(ltr(f"{chg:+.2f}%"))
+        parts.append(f"{chg:+.2f}%")
     if rvol is not None:
-        parts.append(ltr(f"RVOL {rvol:.2f}x"))
+        parts.append(f"RVOL {rvol:.2f}x")
     if oi is not None:
-        parts.append(ltr(f"OI {oi:+.2f}%"))
+        parts.append(f"OI {oi:+.2f}%")
     if long_r is not None and short_r is not None:
-        parts.append(f"👥 {ltr(f'{long_r * 100:.0f}/{short_r * 100:.0f}')}")
-    return f"{label}: " + " | ".join(parts) if parts else None
+        parts.append(f"L/S {long_r * 100:.0f}/{short_r * 100:.0f}")
+    if not parts:
+        return None
+    return f"{label}: {code_ltr(' | '.join(parts))}"
+
+
+def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
+                      chg_15m, oi_15m, long15, short15,
+                      chg_1h, oi_1h, long1h, short1h):
+    """توليد شرح عربي يفسر نوع الإشارة ومخاطرها."""
+    long_crowded = (
+        (long5 is not None and long5 >= CROWDED_RATIO) or
+        (long15 is not None and long15 >= CROWDED_RATIO) or
+        (long1h is not None and long1h >= CROWDED_RATIO)
+    )
+    short_crowded = (
+        (short5 is not None and short5 >= CROWDED_RATIO) or
+        (short15 is not None and short15 >= CROWDED_RATIO) or
+        (short1h is not None and short1h >= CROWDED_RATIO)
+    )
+
+    high_pos_funding = funding >= HIGH_FUNDING_ABS
+    high_neg_funding = funding <= -HIGH_FUNDING_ABS
+
+    price_up_5 = chg_5m is not None and chg_5m > 0
+    price_down_5 = chg_5m is not None and chg_5m < 0
+    price_up_1h = chg_1h is not None and chg_1h > 0
+    price_down_1h = chg_1h is not None and chg_1h < 0
+
+    oi_down = (
+        (oi_chg_prev is not None and oi_chg_prev < -0.5) or
+        (oi_1h is not None and oi_1h < -1.0)
+    )
+    oi_up = (
+        (oi_chg_prev is not None and oi_chg_prev > 1.0) or
+        (oi_1h is not None and oi_1h > 1.0)
+    )
+    high_vol = rvol_5m is not None and rvol_5m >= RVOL_5M_MIN
+
+    # 1) ارتداد داخل اتجاه مخالف (مثل INIT: صعود 5د داخل هبوط -18% بالساعة)
+    if chg_5m is not None and chg_5m >= MOVE_5M_PCT and chg_1h is not None and chg_1h <= -5.0:
+        if oi_1h is not None and oi_1h < -2.0:
+            return "⚡ <b>ارتداد / تصفية شورت لحظية:</b> صعود 5د داخل هبوط عنيف على الساعة مع انخفاض OI؛ غالباً تغطية مراكز بيعية وارتداد مؤقت وليس انعكاساً مؤكداً."
+        return "⚡ <b>ارتداد فني:</b> صعود لحظي 5د داخل اتجاه هابط على الساعة؛ يحتاج تأكيداً بزيادة OI واستمرار الصعود."
+
+    if chg_5m is not None and chg_5m <= -MOVE_5M_PCT and chg_1h is not None and chg_1h >= 5.0:
+        return "🔴⚡ <b>هبوط مفاجئ / جني أرباح:</b> تصحيح على 5د داخل اتجاه صاعد على الساعة؛ راقب ثبات الدعم واستقرار OI."
+
+    # 2) ازدحام شرائي (خطر تصفية لونج أو تصريف)
+    if long_crowded or high_pos_funding:
+        if (price_down_5 or price_down_1h) and (not price_up_5):
+            if oi_down:
+                return "🔴 <b>تصفية لونج نشطة:</b> هبوط السعر مع إغلاق مراكز شرائية (Long Squeeze) بعد ازدحام شرائي/تمويل موجب."
+            return "🔴 <b>احتمال تصفية لونج:</b> ازدحام شرائي وتمويل موجب مع هبوط السعر؛ استمرار الهبوط يضغط على الشرائيين ويجبرهم على الإغلاق."
+        if price_up_5 and oi_down:
+            return "🟠 <b>احتمال تصريف / بيع:</b> السعر يرتفع بينما OI ينخفض مع ازدحام شرائي؛ إغلاق مراكز في القوة (فخ صعودي محتمل)."
+        if price_up_5 and not oi_down:
+            return "⚠️ <b>ازدحام شرائي:</b> أغلبية الحسابات في مراكز شرائية؛ استمرار الصعود يزيد تكلفة الفاندينج وخطر تصفية لونج عند أي انعكاس مفاجئ."
+
+    # 3) ازدحام بيعي (ضغط بيعي أو سكويز شورت محتمل)
+    if short_crowded or high_neg_funding:
+        if price_up_5:
+            if oi_down:
+                return "🟢 <b>تصفية شورت نشطة:</b> صعود السعر مع إغلاق مراكز بيعية (Short Squeeze) وضغط شراء إجباري."
+            return "🟢 <b>احتمال تصفية شورت:</b> تمويل سالب/ازدحام بيعي مع صعود السعر؛ استمرار الارتفاع يجبر البائعين على الشراء لتغطية مراكزهم."
+        if price_down_5:
+            if oi_up:
+                return "🔴 <b>ضغط بيعي مستمر:</b> هبوط السعر مع ازدحام بيعي وزيادة OI (بائعون جدد يدخلون بقوة)."
+            return "🧊 <b>ازدحام بيعي / ضعف:</b> تمويل سالب وحسابات بيعية مع هبوط؛ لا تطارد البيع، وانتظر ارتداداً أو إشارة انعكاس لتصفية الشورت."
+
+    # 4) زخم مدعوم بحجم وOI
+    if price_up_5 and oi_up and high_vol:
+        return "🟢 <b>احتمال شراء اندفاعي:</b> صعود مدعوم بحجم مرتفع وزيادة OI (أموال جديدة تدخل شراءً)."
+    if price_down_5 and oi_up and high_vol:
+        return "🔴 <b>احتمال بيع اندفاعي:</b> هبوط مدعوم بحجم مرتفع وزيادة OI (شورتات جديدة تدخل بيعاً)."
+
+    # 5) RVOL فقط
+    if high_vol:
+        return "📊 <b>نشاط حجم مفاجئ:</b> RVOL مرتفع دون اتجاه واضح بعد؛ راقب حركة السعر وOI للتأكد من الاستمرارية."
+
+    return "⚪ <b>إشارة مراقبة:</b> تحقق شرط فني؛ يلزم تأكيد حركة السعر وOI قبل اتخاذ قرار."
 
 
 def check_symbol(ticker: dict, funding_map: dict):
@@ -211,7 +285,7 @@ def check_symbol(ticker: dict, funding_map: dict):
     price = float(ticker.get("lastPrice", 0.0) or 0.0)
     now = time.time()
 
-    # تحديث OI دائماً قبل فحص الـ Cooldown لمنع القفزات الوهمية
+    # تحديث OI قبل فحص التهدئة
     oi = get_oi(sym)
     oi_chg_prev = None
     if oi is not None and oi > 0:
@@ -225,45 +299,45 @@ def check_symbol(ticker: dict, funding_map: dict):
     reasons = []
     funding = funding_map.get(sym, 0.0)
     chg_5m = None
+    rvol_5m = None
+    long5, short5 = None, None
 
-    # ===== 1) شمعة 5 دقائق: الحركة + RVOL =====
     kl5 = get_klines(sym, "5m", 22)
     if kl5 and len(kl5) >= 1:
         o = float(kl5[-1][1])
         c = float(kl5[-1][4])
         chg_5m = ((c - o) / o * 100.0) if o else None
         if chg_5m is not None and abs(chg_5m) >= MOVE_5M_PCT:
-            reasons.append(f"⚡ حركة 5د {ltr(f'{chg_5m:+.2f}%')}")
+            reasons.append(f"⚡ حركة 5د {code_ltr(f'{chg_5m:+.2f}%')}")
 
     rvol_5m = rvol_from_klines(kl5, completed=True) if kl5 else None
     if rvol_5m is not None and rvol_5m >= RVOL_5M_MIN:
-        reasons.append(f"📊 RVOL 5د {ltr(f'{rvol_5m:.2f}x')}")
+        reasons.append(f"📊 RVOL 5د {code_ltr(f'{rvol_5m:.2f}x')}")
 
-    # ===== 2) قفزة OI =====
     if oi_chg_prev is not None and oi_chg_prev >= OI_SPIKE_PCT:
-        reasons.append(f"📈 قفزة OI {ltr(f'{oi_chg_prev:+.2f}%')}")
+        reasons.append(f"📈 قفزة OI {code_ltr(f'{oi_chg_prev:+.2f}%')}")
 
-    # ===== 3) التمويل المرتفع =====
     if abs(funding) >= HIGH_FUNDING_ABS:
         if funding >= 0:
-            reasons.append(f"🔥 تمويل موجب {ltr(f'{funding * 100:+.4f}%')}")
+            reasons.append(f"🔥 تمويل موجب {code_ltr(f'{funding * 100:+.4f}%')}")
         else:
-            reasons.append(f"🧊 تمويل سالب {ltr(f'{funding * 100:+.4f}%')}")
+            reasons.append(f"🧊 تمويل سالب {code_ltr(f'{funding * 100:+.4f}%')}")
 
-    # ===== 4) ازدحام الحسابات (شراء/بيع) =====
     long5, short5 = get_long_short_ratio(sym, "5m")
     if long5 is not None:
         if long5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام شرائي {ltr(f'{long5 * 100:.0f}%')}")
+            reasons.append(f"👥 ازدحام شرائي {code_ltr(f'{long5 * 100:.0f}%')}")
         elif short5 is not None and short5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام بيعي {ltr(f'{short5 * 100:.0f}%')}")
+            reasons.append(f"👥 ازدحام بيعي {code_ltr(f'{short5 * 100:.0f}%')}")
 
-    # ===== أي شرط واحد يكفي للإرسال =====
     if not reasons:
         return None
 
-    # ===== سياق 15 دقيقة و1 ساعة =====
+    # ===== سياق 15د و1ساعة =====
+    chg_15m = rvol_15m = oi_15m = long15 = short15 = None
+    chg_1h = rvol_1h = oi_1h = long1h = short1h = None
     ctx_lines = []
+
     if CONTEXT_ENABLED:
         kl15 = get_klines(sym, "15m", 22)
         chg_15m = price_change_from_klines(kl15) if kl15 else None
@@ -283,7 +357,7 @@ def check_symbol(ticker: dict, funding_map: dict):
         if line1h:
             ctx_lines.append(line1h)
 
-    # ===== اختيار الأيقونة الرئيسية =====
+    # ===== الأيقونة الرئيسية =====
     if any("حركة 5د" in r for r in reasons):
         icon = "🟢" if (chg_5m is not None and chg_5m >= 0) else "🔴"
     elif abs(funding) >= HIGH_FUNDING_ABS:
@@ -295,25 +369,35 @@ def check_symbol(ticker: dict, funding_map: dict):
     else:
         icon = "📊"
 
-    # ===== بناء الرسالة النهائية بالعربية =====
+    explanation = build_explanation(
+        chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
+        chg_15m, oi_15m, long15, short15,
+        chg_1h, oi_1h, long1h, short1h
+    )
+
+    # ===== بناء الرسالة النهائية =====
     lines = [
-        f"{icon} <b>{ltr(sym)}</b> | السعر: <code>{ltr(f'${price}')}</code>",
-        f"المحفزات: {' • '.join(reasons)}",
-        f"التمويل: <code>{ltr(f'{funding * 100:+.4f}%')}</code> | حجم 24س: <code>{ltr(f'${qvol / 1e6:.1f}M')}</code>",
+        f"{icon} <b>{ltr(sym)}</b>",
+        f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol / 1e6:.1f}M')}",
+        f"⚡ المحفزات: {' • '.join(reasons)}",
+        f"💰 التمويل: {code_ltr(f'{funding * 100:+.4f}%')}",
     ]
     if long5 is not None and short5 is not None:
         lines.append(
-            f"👥 حسابات 5د (شراء/بيع): <code>{ltr(f'{long5 * 100:.0f}% / {short5 * 100:.0f}%')}</code>"
+            f"👥 حسابات 5د: {code_ltr(f'{long5 * 100:.0f}% شراء / {short5 * 100:.0f}% بيع')}"
         )
     if ctx_lines:
+        lines.append("──────────")
         lines.extend(ctx_lines)
+    lines.append("──────────")
+    lines.append(f"🧠 <b>القراءة:</b> {explanation}")
 
     last_alert_ts[sym] = now
     return "\n".join(lines)
 
 
 def main():
-    send_tg_html("✅ بوت تنبيهات OI والتدفقات يعمل الآن.")
+    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v4) يعمل الآن.")
     while True:
         started = time.time()
         try:
@@ -329,7 +413,7 @@ def main():
                         continue
                     if msg:
                         send_tg_html(msg)
-                        time.sleep(0.05)  # حماية من حد تيليجرام
+                        time.sleep(0.05)
         except Exception as e:
             print("خطأ في الدورة:", e)
 

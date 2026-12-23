@@ -17,10 +17,11 @@ MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
 
 # ===== عتبات الفلاتر =====
 MIN_QUOTE_VOL_24H = float(os.getenv("MIN_QUOTE_VOL_24H", "20000000"))
-MOVE_5M_PCT = float(os.getenv("MOVE_5M_PCT", "3.0"))
+# الشمعة الأساسية أصبحت 15د، مع دعم الأسماء القديمة
+MOVE_15M_PCT = float(os.getenv("MOVE_15M_PCT", os.getenv("MOVE_5M_PCT", "3.0")))
+RVOL_15M_MIN = float(os.getenv("RVOL_15M_MIN", os.getenv("RVOL_5M_MIN", "2.0")))
 OI_SPIKE_PCT = float(os.getenv("OI_SPIKE_PCT", "5.0"))
 HIGH_FUNDING_ABS = float(os.getenv("HIGH_FUNDING_ABS", "0.0008"))
-RVOL_5M_MIN = float(os.getenv("RVOL_5M_MIN", "2.0"))
 CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 CONTEXT_ENABLED = os.getenv("CONTEXT_ENABLED", "1") == "1"
 ASCII_ONLY = os.getenv("ASCII_ONLY", "1") == "1"
@@ -45,7 +46,7 @@ def code_ltr(s):
 
 
 _tg_session = requests.Session()
-_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/6.0"})
+_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/7.0-15m"})
 
 _local = threading.local()
 
@@ -53,7 +54,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/6.0"})
+        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/7.0-15m"})
         _local.session = s
     return _local.session
 
@@ -201,29 +202,29 @@ def context_line(label, chg, rvol, oi, long_r, short_r):
     return f"{label}: {code_ltr(' | '.join(parts))}"
 
 
-def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
-                      chg_15m, oi_15m, long15, short15,
-                      chg_1h, oi_1h, long1h, short1h):
-    # 1) اتجاه مركب
-    vals = [x for x in (chg_5m, chg_15m, chg_1h) if x is not None]
+def build_explanation(p_chg, funding, oi_chg_prev, p_rvol, p_long, p_short,
+                      c1h_chg, c1h_oi, c1h_long, c1h_short,
+                      c4h_chg, c4h_oi, c4h_long, c4h_short):
+    # 1) اتجاه مركب (15د + 1س + 4س)
+    vals = [x for x in (p_chg, c1h_chg, c4h_chg) if x is not None]
     trend = sum(vals) / len(vals) if vals else 0.0
     dir_up = trend > 0.1
     dir_down = trend < -0.1
 
     # 2) ازدحام الحسابات
-    long_crowded = any(x is not None and x >= CROWDED_RATIO for x in (long5, long15, long1h))
-    short_crowded = any(x is not None and x >= CROWDED_RATIO for x in (short5, short15, short1h))
+    long_crowded = any(x is not None and x >= CROWDED_RATIO for x in (p_long, c1h_long, c4h_long))
+    short_crowded = any(x is not None and x >= CROWDED_RATIO for x in (p_short, c1h_short, c4h_short))
 
     high_pos_funding = funding >= HIGH_FUNDING_ABS
     high_neg_funding = funding <= -HIGH_FUNDING_ABS
 
     # 3) حالة OI
-    oi_vals = [x for x in (oi_chg_prev, oi_15m, oi_1h) if x is not None]
+    oi_vals = [x for x in (oi_chg_prev, c1h_oi, c4h_oi) if x is not None]
     oi_avg = sum(oi_vals) / len(oi_vals) if oi_vals else 0.0
     oi_up = oi_avg > 0.3
     oi_down = oi_avg < -0.3
 
-    high_vol = rvol_5m is not None and rvol_5m >= RVOL_5M_MIN
+    high_vol = p_rvol is not None and p_rvol >= RVOL_15M_MIN
 
     if long_crowded:
         crowding_label = "ازدحام شرائي"
@@ -247,7 +248,7 @@ def build_explanation(chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
             return "🔴 <b>تصفية لونج / إغلاق شرائي:</b> السعر يهبط مع انخفاض OI وتمويل موجب/حسابات شرائية؛ الشرائيون يغلقون مراكزهم."
         return "🔴 <b>هبوط بإغلاق مراكز (Long Liquidation):</b> ضغط بيعي ناتج عن إغلاق مراكز لا عن شورتات جديدة."
 
-    # === حالات الترند الحقيقي (اتجاه + ارتفاع OI) ===
+    # === حالات الترند الحقيقي ===
     if dir_up and oi_up:
         if high_neg_funding:
             return "🔥 <b>صعود مع ضغط بيعي شديد (وقود سكويز):</b> السعر و OI يرتفعان رغم تمويل سالب متطرف؛ شورتات جديدة تُفتح ويتم امتصاصها — أي استمرار للصعود قد يفجّر سكويز."
@@ -321,21 +322,23 @@ def check_symbol(ticker: dict, funding_map: dict):
 
     reasons = []
     funding = funding_map.get(sym, 0.0)
-    chg_5m = None
-    rvol_5m = None
-    long5, short5 = None, None
 
-    kl5 = get_klines(sym, "5m", 22)
-    if kl5 and len(kl5) >= 1:
-        o = float(kl5[-1][1])
-        c = float(kl5[-1][4])
-        chg_5m = ((c - o) / o * 100.0) if o else None
-        if chg_5m is not None and abs(chg_5m) >= MOVE_5M_PCT:
-            reasons.append(f"⚡ حركة 5د {code_ltr(f'{chg_5m:+.2f}%')}")
+    # ===== الشمعة الأساسية: 15 دقيقة =====
+    p_chg = None
+    p_rvol = None
+    p_long, p_short = None, None
 
-    rvol_5m = rvol_from_klines(kl5, completed=True) if kl5 else None
-    if rvol_5m is not None and rvol_5m >= RVOL_5M_MIN:
-        reasons.append(f"📊 RVOL 5د {code_ltr(f'{rvol_5m:.2f}x')}")
+    kl15 = get_klines(sym, "15m", 22)
+    if kl15 and len(kl15) >= 1:
+        o = float(kl15[-1][1])
+        c = float(kl15[-1][4])
+        p_chg = ((c - o) / o * 100.0) if o else None
+        if p_chg is not None and abs(p_chg) >= MOVE_15M_PCT:
+            reasons.append(f"⚡ حركة 15د {code_ltr(f'{p_chg:+.2f}%')}")
+
+    p_rvol = rvol_from_klines(kl15, completed=True) if kl15 else None
+    if p_rvol is not None and p_rvol >= RVOL_15M_MIN:
+        reasons.append(f"📊 RVOL 15د {code_ltr(f'{p_rvol:.2f}x')}")
 
     if oi_chg_prev is not None and oi_chg_prev >= OI_SPIKE_PCT:
         reasons.append(f"📈 قفزة OI {code_ltr(f'{oi_chg_prev:+.2f}%')}")
@@ -346,43 +349,43 @@ def check_symbol(ticker: dict, funding_map: dict):
         else:
             reasons.append(f"🧊 تمويل سالب {code_ltr(f'{funding * 100:+.4f}%')}")
 
-    long5, short5 = get_long_short_ratio(sym, "5m")
-    if long5 is not None:
-        if long5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام شرائي {code_ltr(f'{long5 * 100:.0f}%')}")
-        elif short5 is not None and short5 >= CROWDED_RATIO:
-            reasons.append(f"👥 ازدحام بيعي {code_ltr(f'{short5 * 100:.0f}%')}")
+    p_long, p_short = get_long_short_ratio(sym, "15m")
+    if p_long is not None:
+        if p_long >= CROWDED_RATIO:
+            reasons.append(f"👥 ازدحام شرائي {code_ltr(f'{p_long * 100:.0f}%')}")
+        elif p_short is not None and p_short >= CROWDED_RATIO:
+            reasons.append(f"👥 ازدحام بيعي {code_ltr(f'{p_short * 100:.0f}%')}")
 
     if not reasons:
         return None
 
-    # ===== سياق 15د و1ساعة =====
-    chg_15m = rvol_15m = oi_15m = long15 = short15 = None
-    chg_1h = rvol_1h = oi_1h = long1h = short1h = None
+    # ===== سياق: 1 ساعة + 4 ساعات =====
+    c1h_chg = c1h_rvol = c1h_oi = c1h_long = c1h_short = None
+    c4h_chg = c4h_rvol = c4h_oi = c4h_long = c4h_short = None
     ctx_lines = []
 
     if CONTEXT_ENABLED:
-        kl15 = get_klines(sym, "15m", 22)
-        chg_15m = price_change_from_klines(kl15) if kl15 else None
-        rvol_15m = rvol_from_klines(kl15, completed=True) if kl15 else None
-        oi_15m = get_oi_change(sym, "15m")
-        long15, short15 = get_long_short_ratio(sym, "15m")
-        line15 = context_line("15د", chg_15m, rvol_15m, oi_15m, long15, short15)
-        if line15:
-            ctx_lines.append(line15)
-
         kl1h = get_klines(sym, "1h", 22)
-        chg_1h = price_change_from_klines(kl1h) if kl1h else None
-        rvol_1h = rvol_from_klines(kl1h, completed=True) if kl1h else None
-        oi_1h = get_oi_change(sym, "1h")
-        long1h, short1h = get_long_short_ratio(sym, "1h")
-        line1h = context_line("ساعة", chg_1h, rvol_1h, oi_1h, long1h, short1h)
+        c1h_chg = price_change_from_klines(kl1h) if kl1h else None
+        c1h_rvol = rvol_from_klines(kl1h, completed=True) if kl1h else None
+        c1h_oi = get_oi_change(sym, "1h")
+        c1h_long, c1h_short = get_long_short_ratio(sym, "1h")
+        line1h = context_line("ساعة", c1h_chg, c1h_rvol, c1h_oi, c1h_long, c1h_short)
         if line1h:
             ctx_lines.append(line1h)
 
+        kl4h = get_klines(sym, "4h", 22)
+        c4h_chg = price_change_from_klines(kl4h) if kl4h else None
+        c4h_rvol = rvol_from_klines(kl4h, completed=True) if kl4h else None
+        c4h_oi = get_oi_change(sym, "4h")
+        c4h_long, c4h_short = get_long_short_ratio(sym, "4h")
+        line4h = context_line("4س", c4h_chg, c4h_rvol, c4h_oi, c4h_long, c4h_short)
+        if line4h:
+            ctx_lines.append(line4h)
+
     # ===== الأيقونة الرئيسية =====
-    if any("حركة 5د" in r for r in reasons):
-        icon = "🟢" if (chg_5m is not None and chg_5m >= 0) else "🔴"
+    if any("حركة 15د" in r for r in reasons):
+        icon = "🟢" if (p_chg is not None and p_chg >= 0) else "🔴"
     elif abs(funding) >= HIGH_FUNDING_ABS:
         icon = "🔥" if funding >= 0 else "🧊"
     elif any("ازدحام" in r for r in reasons):
@@ -393,9 +396,9 @@ def check_symbol(ticker: dict, funding_map: dict):
         icon = "📊"
 
     explanation = build_explanation(
-        chg_5m, funding, oi_chg_prev, rvol_5m, long5, short5,
-        chg_15m, oi_15m, long15, short15,
-        chg_1h, oi_1h, long1h, short1h
+        p_chg, funding, oi_chg_prev, p_rvol, p_long, p_short,
+        c1h_chg, c1h_oi, c1h_long, c1h_short,
+        c4h_chg, c4h_oi, c4h_long, c4h_short
     )
 
     # ===== بناء الرسالة النهائية =====
@@ -405,9 +408,9 @@ def check_symbol(ticker: dict, funding_map: dict):
         f"⚡ المحفزات: {' • '.join(reasons)}",
         f"💰 التمويل: {code_ltr(f'{funding * 100:+.4f}%')}",
     ]
-    if long5 is not None and short5 is not None:
+    if p_long is not None and p_short is not None:
         lines.append(
-            f"👥 حسابات 5د: {code_ltr(f'{long5 * 100:.0f}% شراء / {short5 * 100:.0f}% بيع')}"
+            f"👥 حسابات 15د: {code_ltr(f'{p_long * 100:.0f}% شراء / {p_short * 100:.0f}% بيع')}"
         )
     if ctx_lines:
         lines.append("──────────")
@@ -420,7 +423,7 @@ def check_symbol(ticker: dict, funding_map: dict):
 
 
 def main():
-    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v6) يعمل الآن.")
+    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v7 — شمعة 15د) يعمل الآن.")
     while True:
         started = time.time()
         try:

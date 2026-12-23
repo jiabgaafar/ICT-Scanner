@@ -28,8 +28,9 @@ HIGH_FUNDING_ABS = float(os.getenv("HIGH_FUNDING_ABS", "0.0008"))
 CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 CONTEXT_ENABLED = os.getenv("CONTEXT_ENABLED", "1") == "1"
 ASCII_ONLY = os.getenv("ASCII_ONLY", "1") == "1"
+EXCLUDE_STOCKS = os.getenv("EXCLUDE_STOCKS", "1") == "1"
 
-# ===== عتبات "التكرار عند التغيير" =====
+# ===== عتبات التكرار عند التغيير =====
 PRICE_CHANGE_RESEND_PCT = float(os.getenv("PRICE_CHANGE_RESEND_PCT", "1.0"))
 FUNDING_CHANGE_RESEND = float(os.getenv("FUNDING_CHANGE_RESEND", "0.0005"))
 OI_CHANGE_RESEND_PCT = float(os.getenv("OI_CHANGE_RESEND_PCT", "1.0"))
@@ -39,6 +40,33 @@ LS_CHANGE_RESEND = float(os.getenv("LS_CHANGE_RESEND", "5.0"))
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USDD", "EUR"
 }
+
+# ===== قائمة الأسهم والـ ETFs المُرمّزة (تُستبعد) =====
+EXCLUDED_STOCKS = {
+    # أسهم شركات
+    "AAPL", "MSFT", "GOOGL", "GOOG", "AMZN", "META", "NVDA", "TSLA",
+    "AMD", "INTC", "NFLX", "BABA", "COIN", "MSTR", "HOOD", "PLTR",
+    "CRCL", "DELL", "IBM", "NKE", "JPM", "MA", "DIS", "PYPL",
+    "SHOP", "RIVN", "LCID", "NIO", "BIDU", "TSM", "ASML", "AVGO",
+    "QCOM", "MU", "TXN", "ORCL", "CRM", "ADBE", "CSCO", "PEP",
+    "KO", "MCD", "WMT", "COST", "TGT", "HD", "BAC", "WFC",
+    "GS", "XOM", "CVX", "LLY", "PFE", "MRK", "UNH", "JNJ",
+    "ABBV", "TMO", "ABT", "NVO", "SAP", "SONY", "TM", "GE",
+    "BA", "CAT", "MMM", "HON", "UPS", "FDX", "SBUX", "UBER",
+    "LYFT", "ABNB", "DASH", "SNOW", "WDAY", "TEAM", "ZM",
+    "DOCU", "TWLO", "OKTA", "PANW", "CRWD", "ZS", "NET", "DDOG",
+    "MDB", "RBLX", "AFRM", "SOFI", "GTLB", "SOPH", "FORM",
+    "TWST", "VST", "AXTI", "NAVER", "BMNR", "DJT", "LITE", "SNDK",
+    "MRNA", "NOK", "ACH", "TEM", "MUU", "NXPC", "SECZ", "ACHR",
+    # ETFs ومؤشرات
+    "SPY", "QQQ", "SQQQ", "TQQQ", "SOXL", "SOXS", "IWM", "VOO",
+    "DIA", "ARKK", "XLE", "XLF", "XLK", "XLV", "XLY", "XLP",
+    "XLI", "XLB", "XLU", "XLRE", "XLC", "VXX", "UVXY", "KORU",
+    # اختياري: عملات مغطاة بالذهب (ليست أسهمًا) — أزل التعليق لاستبعادها
+    # "PAXG", "XAUT",
+}
+
+AUTO_STOCK_BASES = set()
 
 last_alert_ts = {}
 last_alert_state = {}
@@ -56,7 +84,7 @@ def code_ltr(s):
 
 
 _tg_session = requests.Session()
-_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/8.0-15m"})
+_tg_session.headers.update({"User-Agent": "CryptoOIFlowAlerts/9.0-15m"})
 
 _local = threading.local()
 
@@ -64,7 +92,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/8.0-15m"})
+        s.headers.update({"User-Agent": "CryptoOIFlowAlerts/9.0-15m"})
         _local.session = s
     return _local.session
 
@@ -74,7 +102,7 @@ def fetch_json(path: str, params=None, retries: int = 3):
     last_exc = None
     for _ in range(retries):
         try:
-            r = get_session().get(url, params=params, timeout=15)
+            r = get_session().get(url, params=params, timeout=20)
             if r.status_code in (429, 418):
                 wait = min(int(r.headers.get("Retry-After", "2")), 10)
                 time.sleep(wait)
@@ -112,11 +140,38 @@ def send_tg_html(text: str) -> None:
             return
 
 
+def load_auto_stock_set():
+    """
+    محاولة اكتشاف أسهم/ETFs تلقائياً من exchangeInfo (إن توفر الحقل).
+    إن لم يتوفر، نعتمد على القائمة الثابتة EXCLUDED_STOCKS.
+    """
+    auto = set()
+    try:
+        info = fetch_json("/fapi/v1/exchangeInfo")
+        for s in info.get("symbols", []):
+            sym = s.get("symbol", "")
+            if not sym.endswith("USDT"):
+                continue
+            base = sym[:-4]
+            subtype = s.get("underlyingSubType") or []
+            utype = str(s.get("underlyingType") or "").upper()
+            ctype = str(s.get("contractType") or "").upper()
+            blob = (utype + " " + ctype + " " + " ".join(map(str, subtype))).upper()
+            if any(k in blob for k in ("STOCK", "EQUITY", "ETF", "TRADFI")):
+                auto.add(base)
+        print(f"اكتشاف تلقائي: {len(auto)} أسهم/ETFs")
+    except Exception as e:
+        print("تعذّر الاكتشاف التلقائي للأسهم:", e)
+    return auto
+
+
 def is_valid_usdt_perp(symbol: str) -> bool:
     if not symbol.endswith("USDT"):
         return False
     base = symbol[:-4]
     if base in EXCLUDED_BASES:
+        return False
+    if EXCLUDE_STOCKS and (base in EXCLUDED_STOCKS or base in AUTO_STOCK_BASES):
         return False
     if ASCII_ONLY and not base.isascii():
         return False
@@ -246,10 +301,6 @@ def price_change_from_klines(kl):
 
 
 def live_vol_from_klines(kl, now):
-    """
-    معدل الحجم اللحظي مقابل متوسط معدل الشمعة الكاملة (15د).
-    ratio >= LIVE_VOL_MULT يعني الشمعة الحالية تضخ أسرع من المعتاد.
-    """
     if not kl or len(kl) < 21:
         return None
     try:
@@ -424,7 +475,6 @@ def check_symbol(ticker: dict, funding_map: dict):
     price = float(ticker.get("lastPrice", 0.0) or 0.0)
     now = time.time()
 
-    # تحديث تاريخ OI دائماً
     oi = get_oi(sym)
     if oi is not None and oi > 0:
         update_oi_history(sym, oi, now)
@@ -484,7 +534,6 @@ def check_symbol(ticker: dict, funding_map: dict):
     if not changed:
         return None
 
-    # ===== السياق =====
     c1h_chg = c1h_rvol = c1h_oi = c1h_long = c1h_short = None
     c4h_chg = c4h_rvol = c4h_oi = c4h_long = c4h_short = None
     ctx_lines = []
@@ -508,7 +557,6 @@ def check_symbol(ticker: dict, funding_map: dict):
         if line4h:
             ctx_lines.append(line4h)
 
-    # ===== الأيقونة =====
     if any("حركة 15د" in r for r in reasons):
         icon = "🟢" if (p_chg is not None and p_chg >= 0) else "🔴"
     elif abs(funding) >= HIGH_FUNDING_ABS:
@@ -526,7 +574,6 @@ def check_symbol(ticker: dict, funding_map: dict):
         c4h_chg, c4h_oi, c4h_long, c4h_short
     )
 
-    # ===== بناء الرسالة =====
     lines = [
         f"{icon} <b>{ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol / 1e6:.1f}M')}",
@@ -560,7 +607,10 @@ def check_symbol(ticker: dict, funding_map: dict):
 
 
 def main():
-    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v8 — شمعة 15د + حجم لحظي + عدم تكرار إلا عند التغيير) يعمل الآن.")
+    global AUTO_STOCK_BASES
+    if EXCLUDE_STOCKS:
+        AUTO_STOCK_BASES = load_auto_stock_set()
+    send_tg_html("✅ بوت تنبيهات OI والتدفقات (v9 — الأسهم مستبعدة) يعمل الآن.")
     while True:
         started = time.time()
         try:

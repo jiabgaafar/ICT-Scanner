@@ -12,7 +12,6 @@ SPOT_BASE = "https://api.binance.com"
 # ===== توكنات ومعرفات القنوات =====
 FUT_BOT_TOKEN = (os.getenv("FUT_BOT_TOKEN") or os.getenv("BOT_TOKEN") or "").strip()
 FUT_CHAT_ID = (os.getenv("FUT_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
-
 SPOT_BOT_TOKEN = (os.getenv("SPOT_BOT_TOKEN") or FUT_BOT_TOKEN).strip()
 SPOT_CHAT_ID = (os.getenv("SPOT_CHAT_ID") or FUT_CHAT_ID).strip()
 
@@ -51,7 +50,7 @@ TAKER_CHANGE_RESEND = float(os.getenv("TAKER_CHANGE_RESEND", "0.05"))
 
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP",
-    "USDD", "EUR", "EURC", "USD1"
+    "USDD", "EUR", "EURC", "USD1", "U"
 }
 
 EXCLUDED_STOCKS = {
@@ -68,10 +67,11 @@ EXCLUDED_STOCKS = {
     "OKTA", "PANW", "CRWD", "ZS", "NET", "DDOG", "MDB", "RBLX",
     "AFRM", "SOFI", "GTLB", "SOPH", "FORM", "TWST", "VST", "AXTI",
     "NAVER", "BMNR", "DJT", "LITE", "SNDK", "MRNA", "NOK", "ACH",
-    "TEM", "MUU", "NXPC", "SECZ", "ACHR", "SPY", "QQQ", "SQQQ",
-    "TQQQ", "SOXL", "SOXS", "IWM", "VOO", "DIA", "ARKK", "XLE",
-    "XLF", "XLK", "XLV", "XLY", "XLP", "XLI", "XLB", "XLU",
-    "XLRE", "XLC", "VXX", "UVXY", "KORU", "PAXG", "XAUT"
+    "TEM", "MUU", "NXPC", "SECZ", "ACHR",
+    "SPY", "QQQ", "SQQQ", "TQQQ", "SOXL", "SOXS", "IWM", "VOO",
+    "DIA", "ARKK", "XLE", "XLF", "XLK", "XLV", "XLY", "XLP",
+    "XLI", "XLB", "XLU", "XLRE", "XLC", "VXX", "UVXY", "KORU",
+    "PAXG", "XAUT"
 }
 
 LTR = "\u200e"
@@ -85,13 +85,25 @@ def code_ltr(s):
     return f"<code>{LTR}{s}{LTR}</code>"
 
 
+def is_excluded_stock(base):
+    """مطابقة دقيقة + مطابقة بادئة للرموز الطويلة (≥4) لاصطياد SOXLB وما شابه."""
+    if not EXCLUDE_STOCKS:
+        return False
+    if base in EXCLUDED_STOCKS:
+        return True
+    for st in EXCLUDED_STOCKS:
+        if len(st) >= 4 and base.startswith(st):
+            return True
+    return False
+
+
 _local = threading.local()
 
 
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/1.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/10.0"})
         _local.session = s
     return _local.session
 
@@ -207,7 +219,7 @@ def fut_is_valid_symbol(sym):
     base = sym[:-4]
     if base in EXCLUDED_BASES:
         return False
-    if EXCLUDE_STOCKS and base in EXCLUDED_STOCKS:
+    if is_excluded_stock(base):
         return False
     if ASCII_ONLY and not base.isascii():
         return False
@@ -341,18 +353,18 @@ def fut_meaningful_change(sym, sig, price, funding, oi_chg, rvol_15m, long15, ch
             return True, "عاد المحفز بعد اختفائه"
         return True, "تغير نوع المحفز"
     if prev.get("price") and abs(price - prev["price"]) / prev["price"] * 100 >= PRICE_CHANGE_RESEND_PCT:
-        return True, "تغير السعر"
+        return True, f"تغير السعر ({(price - prev['price']) / prev['price'] * 100:+.2f}%)"
     if abs(funding - prev.get("funding", 0.0)) >= FUNDING_CHANGE_RESEND:
-        return True, "تغير التمويل"
+        return True, f"تغير التمويل ({funding*100:+.4f}%)"
     if oi_chg is not None and prev.get("oi") is not None:
         if abs(oi_chg - prev["oi"]) >= OI_CHANGE_RESEND_PCT:
-            return True, "تغير OI"
+            return True, f"تغير OI 5د ({oi_chg:+.2f}%)"
     if rvol_15m is not None and prev.get("rvol") is not None:
         if abs(rvol_15m - prev["rvol"]) >= RVOL_CHANGE_RESEND:
-            return True, "تغير RVOL"
+            return True, f"تغير RVOL ({rvol_15m:.2f}x)"
     if long15 is not None and prev.get("long") is not None:
         if abs(long15 * 100 - prev["long"] * 100) >= LS_CHANGE_RESEND:
-            return True, "تغير نسبة الحسابات"
+            return True, f"تغير نسبة الحسابات ({long15*100:.0f}%)"
     if chg15 is not None and prev.get("chg15") is not None:
         if (chg15 > 0 and prev["chg15"] < 0) or (chg15 < 0 and prev["chg15"] > 0):
             if abs(chg15 - prev["chg15"]) >= MOVE_15M_PCT * 0.5:
@@ -648,7 +660,7 @@ def spot_is_valid(sym):
     base = sym[:-4]
     if base in EXCLUDED_BASES:
         return False
-    if EXCLUDE_STOCKS and base in EXCLUDED_STOCKS:
+    if is_excluded_stock(base):
         return False
     if ASCII_ONLY and not base.isascii():
         return False
@@ -665,7 +677,8 @@ def spot_get_klines(sym, interval, limit=22):
 
 
 def spot_taker_ratio(kl, current=False):
-    if not kl or len(kl) < 1:
+    """نسبة الشراء العدواني من عمود takerBuyQuote / quoteVolume."""
+    if not kl or len(kl) < 2:
         return None
     try:
         k = kl[-1] if current else kl[-2]
@@ -710,13 +723,13 @@ def spot_meaningful_change(sym, sig, price, rvol, taker, chg15):
             return True, "عاد المحفز بعد اختفائه"
         return True, "تغير نوع المحفز"
     if prev.get("price") and abs(price - prev["price"]) / prev["price"] * 100 >= PRICE_CHANGE_RESEND_PCT:
-        return True, "تغير السعر"
+        return True, f"تغير السعر ({(price - prev['price']) / prev['price'] * 100:+.2f}%)"
     if rvol is not None and prev.get("rvol") is not None:
         if abs(rvol - prev["rvol"]) >= RVOL_CHANGE_RESEND:
-            return True, "تغير RVOL"
+            return True, f"تغير RVOL ({rvol:.2f}x)"
     if taker is not None and prev.get("taker") is not None:
         if abs(taker - prev["taker"]) >= TAKER_CHANGE_RESEND:
-            return True, "تغير نسبة الشراء العدواني"
+            return True, f"تغير نسبة الشراء ({taker*100:.0f}%)"
     if chg15 is not None and prev.get("chg15") is not None:
         if (chg15 > 0 and prev["chg15"] < 0) or (chg15 < 0 and prev["chg15"] > 0):
             if abs(chg15 - prev["chg15"]) >= MOVE_15M_PCT * 0.5:
@@ -790,8 +803,16 @@ def spot_check_symbol(ticker):
     if now - spot_last_alert_ts.get(sym, 0.0) < CHANGE_COOLDOWN_SEC:
         return None
 
+    # ===== بيانات 24 ساعة من التيكر =====
+    chg_24h = float(ticker.get("priceChangePercent", 0.0) or 0.0)
+    high_24h = float(ticker.get("highPrice", 0.0) or 0.0)
+    low_24h = float(ticker.get("lowPrice", 0.0) or 0.0)
+    dist_high = ((price - high_24h) / high_24h * 100.0) if high_24h > 0 else None
+    dist_low = ((price - low_24h) / low_24h * 100.0) if low_24h > 0 else None
+
     reasons = []
-    p_chg = p_rvol = live_vol = taker = None
+    p_chg = p_rvol = live_vol = None
+    taker = taker_now = None
 
     kl15 = spot_get_klines(sym, "15m", 22)
     if kl15 and len(kl15) >= 1:
@@ -809,12 +830,15 @@ def spot_check_symbol(ticker):
     if live_vol is not None and live_vol >= LIVE_VOL_MULT:
         reasons.append(f"📊 حجم لحظي {code_ltr(f'{live_vol:.2f}x')}")
 
-    taker = spot_taker_ratio(kl15, current=True) if kl15 else None
+    # ✅ إصلاح Taker: من الشمعة المكتملة (kl15[-2]) للأساس
+    taker = spot_taker_ratio(kl15, current=False) if kl15 else None
+    taker_now = spot_taker_ratio(kl15, current=True) if kl15 else None
+
     if taker is not None:
         if taker >= TAKER_HIGH:
-            reasons.append(f"🟢 شراء عدواني {code_ltr(f'{taker*100:.0f}%')}")
+            reasons.append(f"🟢 شراء عدواني {code_ltr(f'{taker*100:.0f}%')} (15د مكتمل)")
         elif taker <= TAKER_LOW:
-            reasons.append(f"🔴 بيع عدواني {code_ltr(f'{taker*100:.0f}%')}")
+            reasons.append(f"🔴 بيع عدواني {code_ltr(f'{taker*100:.0f}%')} (15د مكتمل)")
 
     if not reasons:
         if sym in spot_last_alert_state:
@@ -826,6 +850,7 @@ def spot_check_symbol(ticker):
     if not changed:
         return None
 
+    # ===== سياق 1س + 4س =====
     c1h_chg = c1h_rvol = c1h_taker = None
     c4h_chg = c4h_rvol = c4h_taker = None
     ctx_lines = []
@@ -861,16 +886,30 @@ def spot_check_symbol(ticker):
         c1h_chg, c1h_taker, c4h_chg, c4h_taker
     )
 
+    # ===== بناء الرسالة =====
     lines = [
         f"{icon} <b>[سبوت] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
         f"⚡ المحفزات: {' • '.join(reasons)}",
     ]
     if taker is not None:
-        lines.append(f"🛒 شراء عدواني: {code_ltr(f'{taker*100:.0f}%')}")
+        taker_line = f"🛒 شراء عدواني 15د (مكتمل): {code_ltr(f'{taker*100:.0f}%')}"
+        if taker_now is not None:
+            taker_line += f" | لحظي: {code_ltr(f'{taker_now*100:.0f}%')}"
+        lines.append(taker_line)
+
+    lines.append("──────────")
     if ctx_lines:
-        lines.append("──────────")
         lines.extend(ctx_lines)
+
+    # ✅ بيانات 24س الإضافية
+    if chg_24h is not None and dist_high is not None and dist_low is not None:
+        lines.append(
+            f"24س: {code_ltr(f'{chg_24h:+.2f}%')} | "
+            f"من الأعلى: {code_ltr(f'{dist_high:+.2f}%')} | "
+            f"من الأدنى: {code_ltr(f'{dist_low:+.2f}%')}"
+        )
+
     lines.append("──────────")
     lines.append(f"🧠 <b>القراءة:</b> {explanation}")
     if change_reason and change_reason not in ("أول تنبيه", ""):
@@ -930,10 +969,12 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج (فيوتشر + سبوت) يعمل الآن. رسائل الفيوتشر تبدأ بـ [فيوتشر] ورسائل السبوت بـ [سبوت].")
+                     "✅ بوت التنبيهات المدمج v10 (فيوتشر + سبوت) يعمل الآن.\n"
+                     "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري")
+
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت يعمل الآن.")
+                     "✅ بوت تنبيهات السبوت v10 يعمل الآن.")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()

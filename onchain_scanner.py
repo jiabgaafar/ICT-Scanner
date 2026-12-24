@@ -20,8 +20,13 @@ POLL_INTERVAL_SEC = int(os.getenv("POLL_INTERVAL_SEC", "30"))
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "8"))
 CHANGE_COOLDOWN_SEC = int(os.getenv("CHANGE_COOLDOWN_SEC", "180"))
 
+# ===== عتبات حجم منفصلة للفيوتشر والسبوت =====
+FUT_MIN_QUOTE_VOL_24H = float(
+    os.getenv("FUT_MIN_QUOTE_VOL_24H", os.getenv("MIN_QUOTE_VOL_24H", "20000000"))
+)
+SPOT_MIN_QUOTE_VOL_24H = float(os.getenv("SPOT_MIN_QUOTE_VOL_24H", "5000000"))
+
 # ===== عتبات مشتركة =====
-MIN_QUOTE_VOL_24H = float(os.getenv("MIN_QUOTE_VOL_24H", "20000000"))
 MOVE_15M_PCT = float(os.getenv("MOVE_15M_PCT", "3.0"))
 RVOL_15M_MIN = float(os.getenv("RVOL_15M_MIN", "2.0"))
 LIVE_VOL_MULT = float(os.getenv("LIVE_VOL_MULT", "1.5"))
@@ -39,6 +44,11 @@ CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 # ===== عتبات السبوت =====
 TAKER_HIGH = float(os.getenv("TAKER_HIGH", "0.58"))
 TAKER_LOW = float(os.getenv("TAKER_LOW", "0.42"))
+SPOT_BREAK_HIGH_MARGIN_PCT = float(os.getenv("SPOT_BREAK_HIGH_MARGIN_PCT", "0.1"))
+SPOT_BREAK_LOW_MARGIN_PCT = float(os.getenv("SPOT_BREAK_LOW_MARGIN_PCT", "0.1"))
+SPOT_BIG_MOVE_24H_PCT = float(os.getenv("SPOT_BIG_MOVE_24H_PCT", "10.0"))
+SPOT_LIVE_TAKER_ENABLED = os.getenv("SPOT_LIVE_TAKER_ENABLED", "1") == "1"
+SPOT_LIVE_TAKER_MIN_ELAPSED = int(os.getenv("SPOT_LIVE_TAKER_MIN_ELAPSED", "300"))
 
 # ===== عتبات إعادة الإرسال عند التغيير =====
 PRICE_CHANGE_RESEND_PCT = float(os.getenv("PRICE_CHANGE_RESEND_PCT", "1.0"))
@@ -50,7 +60,7 @@ TAKER_CHANGE_RESEND = float(os.getenv("TAKER_CHANGE_RESEND", "0.05"))
 
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP",
-    "USDD", "EUR", "EURC", "USD1", "U"
+    "USDD", "EUR", "EURC", "USD1", "U", "RLUSD"
 }
 
 EXCLUDED_STOCKS = {
@@ -67,7 +77,8 @@ EXCLUDED_STOCKS = {
     "OKTA", "PANW", "CRWD", "ZS", "NET", "DDOG", "MDB", "RBLX",
     "AFRM", "SOFI", "GTLB", "SOPH", "FORM", "TWST", "VST", "AXTI",
     "NAVER", "BMNR", "DJT", "LITE", "SNDK", "MRNA", "NOK", "ACH",
-    "TEM", "MUU", "NXPC", "SECZ", "ACHR",
+    "TEM", "MUU", "NXPC", "SECZ", "ACHR", "GPRO", "ANT", "ANUU",
+    "ZHIPU", "USAR", "XAG", "XAU", "CL",
     "SPY", "QQQ", "SQQQ", "TQQQ", "SOXL", "SOXS", "IWM", "VOO",
     "DIA", "ARKK", "XLE", "XLF", "XLK", "XLV", "XLY", "XLP",
     "XLI", "XLB", "XLU", "XLRE", "XLC", "VXX", "UVXY", "KORU",
@@ -86,7 +97,6 @@ def code_ltr(s):
 
 
 def is_excluded_stock(base):
-    """مطابقة دقيقة + مطابقة بادئة للرموز الطويلة (≥4) لاصطياد SOXLB وما شابه."""
     if not EXCLUDE_STOCKS:
         return False
     if base in EXCLUDED_STOCKS:
@@ -97,13 +107,25 @@ def is_excluded_stock(base):
     return False
 
 
+def is_stablecoin_like(ticker):
+    """استبعاد الأزواج التي سعرها ~1$ وتغيرها 24س < 1% (عملات مستقرة)."""
+    try:
+        price = float(ticker.get("lastPrice", 0.0) or 0.0)
+        chg = float(ticker.get("priceChangePercent", 0.0) or 0.0)
+        if 0.985 <= price <= 1.015 and abs(chg) < 1.0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 _local = threading.local()
 
 
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/10.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/11.0"})
         _local.session = s
     return _local.session
 
@@ -462,7 +484,10 @@ def fut_check_symbol(ticker, funding_map):
         return None
 
     qvol = float(ticker.get("quoteVolume", 0.0) or 0.0)
-    if qvol < MIN_QUOTE_VOL_24H:
+    if qvol < FUT_MIN_QUOTE_VOL_24H:
+        return None
+
+    if is_stablecoin_like(ticker):
         return None
 
     price = float(ticker.get("lastPrice", 0.0) or 0.0)
@@ -677,7 +702,6 @@ def spot_get_klines(sym, interval, limit=22):
 
 
 def spot_taker_ratio(kl, current=False):
-    """نسبة الشراء العدواني من عمود takerBuyQuote / quoteVolume."""
     if not kl or len(kl) < 2:
         return None
     try:
@@ -709,8 +733,17 @@ def spot_trigger_signature(reasons):
     if any("حركة 15د" in r for r in reasons): types.append("MOVE")
     if any("RVOL 15د" in r for r in reasons): types.append("RVOL")
     if any("حجم لحظي" in r for r in reasons): types.append("LIVEVOL")
-    if any("شراء عدواني" in r for r in reasons): types.append("BUY")
-    if any("بيع عدواني" in r for r in reasons): types.append("SELL")
+    if any("شراء عدواني لحظي" in r for r in reasons):
+        types.append("LIVEBUY")
+    elif any("شراء عدواني" in r for r in reasons):
+        types.append("BUY")
+    if any("بيع عدواني لحظي" in r for r in reasons):
+        types.append("LIVESELL")
+    elif any("بيع عدواني" in r for r in reasons):
+        types.append("SELL")
+    if any("كسر أعلى 24س" in r for r in reasons): types.append("H24BREAK")
+    if any("كسر أدنى 24س" in r for r in reasons): types.append("L24BREAK")
+    if any("تغير 24س" in r for r in reasons): types.append("BIG24")
     return ",".join(types)
 
 
@@ -737,18 +770,50 @@ def spot_meaningful_change(sym, sig, price, rvol, taker, chg15):
     return False, ""
 
 
-def spot_build_explanation(p_chg, p_rvol, live_vol, taker,
-                           c1h_chg, c1h_taker, c4h_chg, c4h_taker):
+def spot_build_explanation(p_chg, p_rvol, live_vol, taker, taker_live,
+                           c1h_chg, c1h_taker, c4h_chg, c4h_taker,
+                           breakout_high, breakdown_low, big_move_24h, chg_24h):
     vals = [x for x in (p_chg, c1h_chg, c4h_chg) if x is not None]
     trend = sum(vals) / len(vals) if vals else 0.0
-    dir_up = trend > 0.1
-    dir_down = trend < -0.1
 
     high_vol = (p_rvol is not None and p_rvol >= RVOL_15M_MIN) or \
                (live_vol is not None and live_vol >= LIVE_VOL_MULT)
 
-    buy_aggr = taker is not None and taker >= TAKER_HIGH
-    sell_aggr = taker is not None and taker <= TAKER_LOW
+    buy_aggr = (taker is not None and taker >= TAKER_HIGH) or \
+               (taker_live is not None and taker_live >= TAKER_HIGH)
+    sell_aggr = (taker is not None and taker <= TAKER_LOW) or \
+                (taker_live is not None and taker_live <= TAKER_LOW)
+
+    # أولوية لأحداث 24س لأنها الأهم
+    if breakout_high:
+        if buy_aggr and high_vol:
+            return "🚀 <b>اختراق أعلى 24س بشراء عدواني:</b> السعر عند قمة اليوم مع حجم مرتفع وشراء مسيطر — احتمال استمرار الاختراق إذا ثبت فوق القمة."
+        if buy_aggr:
+            return "🚀 <b>اختراق أعلى 24س:</b> السعر يتداول عند أعلى مستوى 24س مع شراء عدواني — راقب تثبيت الاختراق."
+        if sell_aggr:
+            return "🟠 <b>اختبار أعلى 24س بضغط بيعي:</b> السعر عند القمة لكن البائعين عدوانيون — خطر فشل الاختراق."
+        return "🚀 <b>كسر أعلى 24س:</b> السعر يقترب/يلامس قمة اليوم؛ يلزم تأكيد بحجم وشراء عدواني."
+
+    if breakdown_low:
+        if sell_aggr and high_vol:
+            return "🩸 <b>كسر أدنى 24س ببيع عدواني:</b> السعر عند قاع اليوم مع حجم مرتفع وبائعين مسيطرين — احتمال استمرار الهبوط."
+        if sell_aggr:
+            return "🩸 <b>كسر أدنى 24س:</b> السعر يتداول عند أدنى مستوى 24س مع بيع عدواني — راقب استمرار الكسر."
+        if buy_aggr:
+            return "🟠 <b>اختبار أدنى 24س بشراء عدواني:</b> السعر عند القاع لكن المشترين عدوانيون — احتمال ارتداد."
+        return "🩸 <b>كسر أدنى 24س:</b> السعر يقترب/يلامس قاع اليوم؛ يلزم تأكيد بحجم وبيع عدواني."
+
+    if big_move_24h:
+        if chg_24h > 0:
+            if buy_aggr:
+                return f"🔥 <b>قفزة 24س ({chg_24h:+.2f}%) بشراء عدواني:</b> زخم قوي على مدار اليوم مع تحكم مشترين — قد يستمر لكن احترس من جني أرباح."
+            return f"🔥 <b>تغير 24س كبير ({chg_24h:+.2f}%):</b> تحرك قوي خلال اليوم؛ يفضل انتظار تأكيد أو تصحيح."
+        if sell_aggr:
+            return f"🧊 <b>هبوط 24س ({chg_24h:+.2f}%) ببيع عدواني:</b> ضغط بيعي قوي على مدار اليوم — احذر محاولات استمرار الهبوط."
+        return f"🧊 <b>تغير 24س كبير ({chg_24h:+.2f}%):</b> هبوط قوي خلال اليوم؛ راقب إشارات انعكاس."
+
+    dir_up = trend > 0.1
+    dir_down = trend < -0.1
 
     if dir_up and high_vol and buy_aggr:
         return "🟢 <b>اختراق / شراء عدواني:</b> صعود مع حجم مرتفع وشراء عدواني مسيطر — احتمال استمرار إذا حافظ السوق على الزخم."
@@ -794,7 +859,10 @@ def spot_check_symbol(ticker):
         return None
 
     qvol = float(ticker.get("quoteVolume", 0.0) or 0.0)
-    if qvol < MIN_QUOTE_VOL_24H:
+    if qvol < SPOT_MIN_QUOTE_VOL_24H:
+        return None
+
+    if is_stablecoin_like(ticker):
         return None
 
     price = float(ticker.get("lastPrice", 0.0) or 0.0)
@@ -803,22 +871,32 @@ def spot_check_symbol(ticker):
     if now - spot_last_alert_ts.get(sym, 0.0) < CHANGE_COOLDOWN_SEC:
         return None
 
-    # ===== بيانات 24 ساعة من التيكر =====
     chg_24h = float(ticker.get("priceChangePercent", 0.0) or 0.0)
     high_24h = float(ticker.get("highPrice", 0.0) or 0.0)
     low_24h = float(ticker.get("lowPrice", 0.0) or 0.0)
     dist_high = ((price - high_24h) / high_24h * 100.0) if high_24h > 0 else None
     dist_low = ((price - low_24h) / low_24h * 100.0) if low_24h > 0 else None
 
+    breakout_high = dist_high is not None and dist_high >= -SPOT_BREAK_HIGH_MARGIN_PCT
+    breakdown_low = dist_low is not None and dist_low <= SPOT_BREAK_LOW_MARGIN_PCT
+    big_move_24h = abs(chg_24h) >= SPOT_BIG_MOVE_24H_PCT
+
     reasons = []
     p_chg = p_rvol = live_vol = None
     taker = taker_now = None
+    elapsed = 0.0
 
     kl15 = spot_get_klines(sym, "15m", 22)
     if kl15 and len(kl15) >= 1:
         o = float(kl15[-1][1])
         c = float(kl15[-1][4])
         p_chg = ((c - o) / o * 100.0) if o else None
+        try:
+            open_ts = float(kl15[-1][0]) / 1000.0
+            elapsed = now - open_ts
+        except Exception:
+            elapsed = 0.0
+
         if p_chg is not None and abs(p_chg) >= MOVE_15M_PCT:
             reasons.append(f"⚡ حركة 15د {code_ltr(f'{p_chg:+.2f}%')}")
 
@@ -830,7 +908,6 @@ def spot_check_symbol(ticker):
     if live_vol is not None and live_vol >= LIVE_VOL_MULT:
         reasons.append(f"📊 حجم لحظي {code_ltr(f'{live_vol:.2f}x')}")
 
-    # ✅ إصلاح Taker: من الشمعة المكتملة (kl15[-2]) للأساس
     taker = spot_taker_ratio(kl15, current=False) if kl15 else None
     taker_now = spot_taker_ratio(kl15, current=True) if kl15 else None
 
@@ -839,6 +916,20 @@ def spot_check_symbol(ticker):
             reasons.append(f"🟢 شراء عدواني {code_ltr(f'{taker*100:.0f}%')} (15د مكتمل)")
         elif taker <= TAKER_LOW:
             reasons.append(f"🔴 بيع عدواني {code_ltr(f'{taker*100:.0f}%')} (15د مكتمل)")
+
+    if SPOT_LIVE_TAKER_ENABLED and taker_now is not None and elapsed >= SPOT_LIVE_TAKER_MIN_ELAPSED:
+        if taker_now >= TAKER_HIGH:
+            reasons.append(f"🟢 شراء عدواني لحظي {code_ltr(f'{taker_now*100:.0f}%')}")
+        elif taker_now <= TAKER_LOW:
+            reasons.append(f"🔴 بيع عدواني لحظي {code_ltr(f'{taker_now*100:.0f}%')}")
+
+    if breakout_high:
+        reasons.append(f"🚀 كسر أعلى 24س (يبعد {code_ltr(f'{dist_high:+.2f}%')} عن القمة)")
+    if breakdown_low:
+        reasons.append(f"🩸 كسر أدنى 24س (يبعد {code_ltr(f'{dist_low:+.2f}%')} عن القاع)")
+    if big_move_24h:
+        arrow = "🔥" if chg_24h > 0 else "🧊"
+        reasons.append(f"{arrow} تغير 24س {code_ltr(f'{chg_24h:+.2f}%')}")
 
     if not reasons:
         if sym in spot_last_alert_state:
@@ -850,7 +941,6 @@ def spot_check_symbol(ticker):
     if not changed:
         return None
 
-    # ===== سياق 1س + 4س =====
     c1h_chg = c1h_rvol = c1h_taker = None
     c4h_chg = c4h_rvol = c4h_taker = None
     ctx_lines = []
@@ -878,15 +968,23 @@ def spot_check_symbol(ticker):
         icon = "🟢"
     elif any("بيع عدواني" in r for r in reasons):
         icon = "🔴"
+    elif any("كسر أعلى 24س" in r for r in reasons):
+        icon = "🚀"
+    elif any("كسر أدنى 24س" in r for r in reasons):
+        icon = "🩸"
     else:
         icon = "📊"
 
+    taker_live_for_expl = taker_now if (
+        SPOT_LIVE_TAKER_ENABLED and elapsed >= SPOT_LIVE_TAKER_MIN_ELAPSED
+    ) else None
+
     explanation = spot_build_explanation(
-        p_chg, p_rvol, live_vol, taker,
-        c1h_chg, c1h_taker, c4h_chg, c4h_taker
+        p_chg, p_rvol, live_vol, taker, taker_live_for_expl,
+        c1h_chg, c1h_taker, c4h_chg, c4h_taker,
+        breakout_high, breakdown_low, big_move_24h, chg_24h
     )
 
-    # ===== بناء الرسالة =====
     lines = [
         f"{icon} <b>[سبوت] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
@@ -902,7 +1000,6 @@ def spot_check_symbol(ticker):
     if ctx_lines:
         lines.extend(ctx_lines)
 
-    # ✅ بيانات 24س الإضافية
     if chg_24h is not None and dist_high is not None and dist_low is not None:
         lines.append(
             f"24س: {code_ltr(f'{chg_24h:+.2f}%')} | "
@@ -962,6 +1059,8 @@ def spot_loop():
 def main():
     global spot_valid_symbols
 
+    print(f"Futures vol threshold: {FUT_MIN_QUOTE_VOL_24H/1e6:.1f}M | Spot vol threshold: {SPOT_MIN_QUOTE_VOL_24H/1e6:.1f}M")
+
     if not FUT_BOT_TOKEN or not FUT_CHAT_ID:
         print("WARNING: FUT_BOT_TOKEN / FUT_CHAT_ID missing -> futures disabled")
     if not SPOT_BOT_TOKEN or not SPOT_CHAT_ID:
@@ -969,12 +1068,12 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج v10 (فيوتشر + سبوت) يعمل الآن.\n"
+                     "✅ بوت التنبيهات المدمج v11 (فيوتشر + سبوت) يعمل الآن.\n"
                      "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت v10 يعمل الآن.")
+                     "✅ بوت تنبيهات السبوت v11 يعمل الآن (حد الحجم 5M).")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()

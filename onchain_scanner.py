@@ -5,28 +5,21 @@ import requests
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# ===== روابط بينانس =====
 FUT_BASE = "https://fapi.binance.com"
 SPOT_BASE = "https://api.binance.com"
 
-# ===== توكنات ومعرفات القنوات =====
 FUT_BOT_TOKEN = (os.getenv("FUT_BOT_TOKEN") or os.getenv("BOT_TOKEN") or "").strip()
 FUT_CHAT_ID = (os.getenv("FUT_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
 SPOT_BOT_TOKEN = (os.getenv("SPOT_BOT_TOKEN") or FUT_BOT_TOKEN).strip()
 SPOT_CHAT_ID = (os.getenv("SPOT_CHAT_ID") or FUT_CHAT_ID).strip()
 
-# ===== إعدادات عامة =====
 POLL_INTERVAL_SEC = int(os.getenv("POLL_INTERVAL_SEC", "30"))
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "8"))
 CHANGE_COOLDOWN_SEC = int(os.getenv("CHANGE_COOLDOWN_SEC", "180"))
 
-# ===== عتبات حجم منفصلة للفيوتشر والسبوت =====
-FUT_MIN_QUOTE_VOL_24H = float(
-    os.getenv("FUT_MIN_QUOTE_VOL_24H", os.getenv("MIN_QUOTE_VOL_24H", "20000000"))
-)
+FUT_MIN_QUOTE_VOL_24H = float(os.getenv("FUT_MIN_QUOTE_VOL_24H", os.getenv("MIN_QUOTE_VOL_24H", "20000000")))
 SPOT_MIN_QUOTE_VOL_24H = float(os.getenv("SPOT_MIN_QUOTE_VOL_24H", "5000000"))
 
-# ===== عتبات مشتركة =====
 MOVE_15M_PCT = float(os.getenv("MOVE_15M_PCT", "3.0"))
 RVOL_15M_MIN = float(os.getenv("RVOL_15M_MIN", "2.0"))
 LIVE_VOL_MULT = float(os.getenv("LIVE_VOL_MULT", "1.5"))
@@ -35,13 +28,11 @@ CONTEXT_ENABLED = os.getenv("CONTEXT_ENABLED", "1") == "1"
 ASCII_ONLY = os.getenv("ASCII_ONLY", "1") == "1"
 EXCLUDE_STOCKS = os.getenv("EXCLUDE_STOCKS", "1") == "1"
 
-# ===== عتبات الفيوتشر =====
 OI_SPIKE_PCT = float(os.getenv("OI_SPIKE_PCT", "5.0"))
 OI_LOOKBACK_SEC = int(os.getenv("OI_LOOKBACK_SEC", "300"))
 HIGH_FUNDING_ABS = float(os.getenv("HIGH_FUNDING_ABS", "0.0008"))
 CROWDED_RATIO = float(os.getenv("CROWDED_RATIO", "0.75"))
 
-# ===== عتبات السبوت =====
 TAKER_HIGH = float(os.getenv("TAKER_HIGH", "0.58"))
 TAKER_LOW = float(os.getenv("TAKER_LOW", "0.42"))
 SPOT_BREAK_HIGH_MARGIN_PCT = float(os.getenv("SPOT_BREAK_HIGH_MARGIN_PCT", "0.1"))
@@ -50,13 +41,18 @@ SPOT_BIG_MOVE_24H_PCT = float(os.getenv("SPOT_BIG_MOVE_24H_PCT", "10.0"))
 SPOT_LIVE_TAKER_ENABLED = os.getenv("SPOT_LIVE_TAKER_ENABLED", "1") == "1"
 SPOT_LIVE_TAKER_MIN_ELAPSED = int(os.getenv("SPOT_LIVE_TAKER_MIN_ELAPSED", "300"))
 
-# ===== عتبات إعادة الإرسال عند التغيير =====
 PRICE_CHANGE_RESEND_PCT = float(os.getenv("PRICE_CHANGE_RESEND_PCT", "1.0"))
 FUNDING_CHANGE_RESEND = float(os.getenv("FUNDING_CHANGE_RESEND", "0.0005"))
 OI_CHANGE_RESEND_PCT = float(os.getenv("OI_CHANGE_RESEND_PCT", "1.0"))
 RVOL_CHANGE_RESEND = float(os.getenv("RVOL_CHANGE_RESEND", "0.5"))
 LS_CHANGE_RESEND = float(os.getenv("LS_CHANGE_RESEND", "5.0"))
 TAKER_CHANGE_RESEND = float(os.getenv("TAKER_CHANGE_RESEND", "0.05"))
+
+FUT_VOL_ONLY_MIN_CHG = float(os.getenv("FUT_VOL_ONLY_MIN_CHG", "1.5"))
+FUT_VOL_ONLY_MIN_OI = float(os.getenv("FUT_VOL_ONLY_MIN_OI", "2.0"))
+SPOT_TAKER_ONLY_MIN_CHG = float(os.getenv("SPOT_TAKER_ONLY_MIN_CHG", "1.0"))
+SPOT_TAKER_ONLY_MIN_RVOL = float(os.getenv("SPOT_TAKER_ONLY_MIN_RVOL", "1.5"))
+SPOT_TAKER_ONLY_MIN_24H = float(os.getenv("SPOT_TAKER_ONLY_MIN_24H", "5.0"))
 
 EXCLUDED_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP",
@@ -78,12 +74,15 @@ EXCLUDED_STOCKS = {
     "AFRM", "SOFI", "GTLB", "SOPH", "FORM", "TWST", "VST", "AXTI",
     "NAVER", "BMNR", "DJT", "LITE", "SNDK", "MRNA", "NOK", "ACH",
     "TEM", "MUU", "NXPC", "SECZ", "ACHR", "GPRO", "ANT", "ANUU",
-    "ZHIPU", "USAR", "XAG", "XAU", "CL",
+    "ZHIPU", "USAR", "XAG", "XAU", "CL", "XPT",
+    "SKHYNIX", "EWY", "CRWV", "NBIS", "CBRS", "ZHONGJI",
     "SPY", "QQQ", "SQQQ", "TQQQ", "SOXL", "SOXS", "IWM", "VOO",
     "DIA", "ARKK", "XLE", "XLF", "XLK", "XLV", "XLY", "XLP",
     "XLI", "XLB", "XLU", "XLRE", "XLC", "VXX", "UVXY", "KORU",
     "PAXG", "XAUT"
 }
+
+AUTO_TRADFI_BASES = set()
 
 LTR = "\u200e"
 
@@ -96,10 +95,49 @@ def code_ltr(s):
     return f"<code>{LTR}{s}{LTR}</code>"
 
 
+# ===== أسماء المحفزات لعرض سبب التكرار بدقة =====
+SIG_LABELS = {
+    "MOVE": "⚡ حركة 15د",
+    "RVOL": "📊 RVOL 15د",
+    "LIVEVOL": "📊 حجم لحظي",
+    "OI": "📈 قفزة OI",
+    "FUND+": "🔥 تمويل موجب",
+    "FUND-": "🧊 تمويل سالب",
+    "LONG": "👥 ازدحام شرائي",
+    "SHORT": "👥 ازدحام بيعي",
+    "BUY": "🟢 شراء عدواني",
+    "SELL": "🔴 بيع عدواني",
+    "LIVEBUY": "🟢 شراء عدواني لحظي",
+    "LIVESELL": "🔴 بيع عدواني لحظي",
+    "H24BREAK": "🚀 كسر أعلى 24س",
+    "L24BREAK": "🩸 كسر أدنى 24س",
+    "BIG24": "🔥/🧊 تغير 24س",
+}
+
+
+def sig_labels(sig: str):
+    if not sig:
+        return []
+    return [SIG_LABELS.get(x, x) for x in sig.split(",") if x]
+
+
+def describe_sig_change(old_sig: str, new_sig: str):
+    old = set(x for x in (old_sig or "").split(",") if x)
+    new = set(x for x in (new_sig or "").split(",") if x)
+    added = new - old
+    removed = old - new
+    parts = []
+    if added:
+        parts.append("ظهر: " + "، ".join(SIG_LABELS.get(x, x) for x in added))
+    if removed:
+        parts.append("اختفى: " + "، ".join(SIG_LABELS.get(x, x) for x in removed))
+    return " | ".join(parts) if parts else "تغير نوع المحفز"
+
+
 def is_excluded_stock(base):
     if not EXCLUDE_STOCKS:
         return False
-    if base in EXCLUDED_STOCKS:
+    if base in EXCLUDED_STOCKS or base in AUTO_TRADFI_BASES:
         return True
     for st in EXCLUDED_STOCKS:
         if len(st) >= 4 and base.startswith(st):
@@ -108,7 +146,6 @@ def is_excluded_stock(base):
 
 
 def is_stablecoin_like(ticker):
-    """استبعاد الأزواج التي سعرها ~1$ وتغيرها 24س < 1% (عملات مستقرة)."""
     try:
         price = float(ticker.get("lastPrice", 0.0) or 0.0)
         chg = float(ticker.get("priceChangePercent", 0.0) or 0.0)
@@ -125,7 +162,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/11.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/13.0"})
         _local.session = s
     return _local.session
 
@@ -155,12 +192,7 @@ def send_tg_html(token, chat_id, text):
         print("Missing Telegram token/chat_id; skip send")
         return
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     for _ in range(2):
         try:
             r = requests.post(url, json=payload, timeout=15)
@@ -196,10 +228,9 @@ def rvol_from_klines(kl, completed=True):
 def price_change_from_klines(kl):
     try:
         if kl and len(kl) >= 2:
-            prev_close = float(kl[-2][4])
-            cur_close = float(kl[-1][4])
-            if prev_close > 0:
-                return (cur_close - prev_close) / prev_close * 100.0
+            p = float(kl[-2][4]); c = float(kl[-1][4])
+            if p > 0:
+                return (c - p) / p * 100.0
     except Exception:
         pass
     return None
@@ -224,6 +255,27 @@ def live_vol_from_klines(kl, now):
         return cur_vol / expected if expected > 0 else None
     except Exception:
         return None
+
+
+def load_auto_tradfi():
+    auto = set()
+    try:
+        info = fetch_json(FUT_BASE, "/fapi/v1/exchangeInfo")
+        for s in info.get("symbols", []):
+            sym = s.get("symbol", "")
+            if not sym.endswith("USDT"):
+                continue
+            base = sym[:-4]
+            subtype = s.get("underlyingSubType") or []
+            utype = str(s.get("underlyingType") or "").upper()
+            ctype = str(s.get("contractType") or "").upper()
+            blob = (utype + " " + ctype + " " + " ".join(map(str, subtype))).upper()
+            if any(k in blob for k in ("STOCK", "EQUITY", "ETF", "TRADFI", "COMMODITY", "INDEX", "FOREX")):
+                auto.add(base)
+        print(f"Auto TradFi excluded: {len(auto)} | sample: {list(auto)[:10]}")
+    except Exception as e:
+        print("TradFi auto detect error:", e)
+    return auto
 
 
 # ============================================================
@@ -251,10 +303,8 @@ def fut_is_valid_symbol(sym):
 def fut_get_funding_map():
     try:
         premium = fetch_json(FUT_BASE, "/fapi/v1/premiumIndex")
-        return {
-            x.get("symbol"): float(x.get("lastFundingRate", 0.0) or 0.0)
-            for x in premium if x.get("symbol")
-        }
+        return {x.get("symbol"): float(x.get("lastFundingRate", 0.0) or 0.0)
+                for x in premium if x.get("symbol")}
     except Exception as e:
         print("Futures premiumIndex error:", e)
         return {}
@@ -297,25 +347,19 @@ def fut_get_oi_change_from_history(sym, now):
         chosen = (ts, oi)
     old_oi = chosen[1]
     cur_oi = h[-1][1]
-    if old_oi > 0:
-        return (cur_oi - old_oi) / old_oi * 100.0
-    return None
+    return (cur_oi - old_oi) / old_oi * 100.0 if old_oi > 0 else None
 
 
 def fut_get_klines(sym, interval, limit=22):
     try:
-        return fetch_json(FUT_BASE, "/fapi/v1/klines", {
-            "symbol": sym, "interval": interval, "limit": limit
-        })
+        return fetch_json(FUT_BASE, "/fapi/v1/klines", {"symbol": sym, "interval": interval, "limit": limit})
     except Exception:
         return None
 
 
 def fut_get_long_short_ratio(sym, period):
     try:
-        d = fetch_json(FUT_BASE, "/futures/data/globalLongShortAccountRatio", {
-            "symbol": sym, "period": period, "limit": 1
-        })
+        d = fetch_json(FUT_BASE, "/futures/data/globalLongShortAccountRatio", {"symbol": sym, "period": period, "limit": 1})
         if d and len(d) > 0:
             return float(d[0]["longAccount"]), float(d[0]["shortAccount"])
     except Exception:
@@ -325,12 +369,9 @@ def fut_get_long_short_ratio(sym, period):
 
 def fut_get_oi_change_api(sym, period):
     try:
-        d = fetch_json(FUT_BASE, "/futures/data/openInterestHist", {
-            "symbol": sym, "period": period, "limit": 2
-        })
+        d = fetch_json(FUT_BASE, "/futures/data/openInterestHist", {"symbol": sym, "period": period, "limit": 2})
         if d and len(d) >= 2:
-            prev = float(d[-2]["sumOpenInterest"])
-            cur = float(d[-1]["sumOpenInterest"])
+            prev = float(d[-2]["sumOpenInterest"]); cur = float(d[-1]["sumOpenInterest"])
             if prev > 0:
                 return (cur - prev) / prev * 100.0
     except Exception:
@@ -340,40 +381,40 @@ def fut_get_oi_change_api(sym, period):
 
 def fut_context_line(label, chg, rvol, oi, long_r, short_r):
     parts = []
-    if chg is not None:
-        parts.append(f"{chg:+.2f}%")
-    if rvol is not None:
-        parts.append(f"RVOL {rvol:.2f}x")
-    if oi is not None:
-        parts.append(f"OI {oi:+.2f}%")
-    if long_r is not None and short_r is not None:
-        parts.append(f"L/S {long_r*100:.0f}/{short_r*100:.0f}")
-    if not parts:
-        return None
+    if chg is not None: parts.append(f"{chg:+.2f}%")
+    if rvol is not None: parts.append(f"RVOL {rvol:.2f}x")
+    if oi is not None: parts.append(f"OI {oi:+.2f}%")
+    if long_r is not None and short_r is not None: parts.append(f"L/S {long_r*100:.0f}/{short_r*100:.0f}")
+    if not parts: return None
     return f"{label}: {code_ltr(' | '.join(parts))}"
 
 
 def fut_trigger_signature(reasons):
-    types = []
-    if any("حركة 15د" in r for r in reasons): types.append("MOVE")
-    if any("RVOL 15د" in r for r in reasons): types.append("RVOL")
-    if any("حجم لحظي" in r for r in reasons): types.append("LIVEVOL")
-    if any("قفزة OI" in r for r in reasons): types.append("OI")
-    if any("تمويل موجب" in r for r in reasons): types.append("FUND+")
-    if any("تمويل سالب" in r for r in reasons): types.append("FUND-")
-    if any("ازدحام شرائي" in r for r in reasons): types.append("LONG")
-    if any("ازدحام بيعي" in r for r in reasons): types.append("SHORT")
-    return ",".join(types)
+    t = []
+    if any("حركة 15د" in r for r in reasons): t.append("MOVE")
+    if any("قفزة OI" in r for r in reasons): t.append("OI")
+    if any("تمويل موجب" in r for r in reasons): t.append("FUND+")
+    if any("تمويل سالب" in r for r in reasons): t.append("FUND-")
+    if any("ازدحام شرائي" in r for r in reasons): t.append("LONG")
+    if any("ازدحام بيعي" in r for r in reasons): t.append("SHORT")
+    return ",".join(t)
 
 
 def fut_meaningful_change(sym, sig, price, funding, oi_chg, rvol_15m, long15, chg15):
     prev = fut_last_alert_state.get(sym)
     if not prev:
         return True, "أول تنبيه"
-    if sig != prev.get("sig"):
-        if prev.get("sig") is None:
-            return True, "عاد المحفز بعد اختفائه"
-        return True, "تغير نوع المحفز"
+
+    prev_sig = prev.get("sig") or ""
+
+    # كان المحفز قد اختفى ثم عاد
+    if prev_sig == "":
+        return True, "عاد المحفز: " + "، ".join(sig_labels(sig))
+
+    # تغيرت تركيبة المحفزات
+    if sig != prev_sig:
+        return True, "تغير نوع المحفز — " + describe_sig_change(prev_sig, sig)
+
     if prev.get("price") and abs(price - prev["price"]) / prev["price"] * 100 >= PRICE_CHANGE_RESEND_PCT:
         return True, f"تغير السعر ({(price - prev['price']) / prev['price'] * 100:+.2f}%)"
     if abs(funding - prev.get("funding", 0.0)) >= FUNDING_CHANGE_RESEND:
@@ -382,7 +423,7 @@ def fut_meaningful_change(sym, sig, price, funding, oi_chg, rvol_15m, long15, ch
         if abs(oi_chg - prev["oi"]) >= OI_CHANGE_RESEND_PCT:
             return True, f"تغير OI 5د ({oi_chg:+.2f}%)"
     if rvol_15m is not None and prev.get("rvol") is not None:
-        if abs(rvol_15m - prev["rvol"]) >= RVOL_CHANGE_RESEND:
+        if rvol_15m >= 1.5 and abs(rvol_15m - prev["rvol"]) >= RVOL_CHANGE_RESEND:
             return True, f"تغير RVOL ({rvol_15m:.2f}x)"
     if long15 is not None and prev.get("long") is not None:
         if abs(long15 * 100 - prev["long"] * 100) >= LS_CHANGE_RESEND:
@@ -413,8 +454,7 @@ def fut_build_explanation(p_chg, funding, oi_chg, p_rvol, live_vol, p_long, p_sh
     oi_up = oi_avg > 0.3
     oi_down = oi_avg < -0.3
 
-    high_vol = (p_rvol is not None and p_rvol >= RVOL_15M_MIN) or \
-               (live_vol is not None and live_vol >= LIVE_VOL_MULT)
+    high_vol = (p_rvol is not None and p_rvol >= RVOL_15M_MIN) or (live_vol is not None and live_vol >= LIVE_VOL_MULT)
 
     if long_crowded: crowding_label = "ازدحام شرائي"
     elif short_crowded: crowding_label = "ازدحام بيعي"
@@ -448,25 +488,21 @@ def fut_build_explanation(p_chg, funding, oi_chg, p_rvol, live_vol, p_long, p_sh
 
     if dir_up and (long_crowded or high_pos_funding):
         return f"⚠️ <b>{crowding_label} مع صعود:</b> الاتجاه صاعد لكن مع ازدحام/تمويل موجب؛ خطر تصفية لونج عند أي انعكاس مفاجئ."
-
     if dir_down and (short_crowded or high_neg_funding):
         return f"🧊 <b>{crowding_label} مع هبوط:</b> ضغط بيعي/تمويل سالب؛ لا تطارد البيع، وراقب ارتداداً لتصفية شورت."
 
     if dir_up and high_neg_funding and not oi_up:
         return "🟢 <b>ضغط شورت محتمل:</b> تمويل سالب متطرف مع صعود السعر؛ قد يتحول إلى سكويز إذا استمر الشراء."
-
     if dir_down and high_pos_funding and not oi_up:
         return "🔴 <b>خطر تصفية لونج محتمل:</b> تمويل موجب متطرف مع هبوط السعر؛ المراكز الشرائية تحت الضغط."
 
     if long_crowded:
         return "👥 <b>ازدحام شرائي بلا زخم واضح:</b> أغلبية الحسابات شرائية لكن السعر وOI هادئان؛ راقب كسراً صعودياً بتأكيد الحجم أو ارتداداً خادعاً (فخ)."
-
     if short_crowded:
         return "👥 <b>ازدحام بيعي بلا زخم واضح:</b> أغلبية الحسابات بيعية لكن السعر وOI هادئان؛ راقب كسراً هابطاً أو سكويز شورت عند أي ارتداد."
 
     if high_neg_funding:
         return "🧊 <b>تمويل سالب متطرف مع هدوء سعري/OI:</b> البائعون يدفعون تكلفة عالية؛ راقب ارتداداً أو إشارة دخول شراء لتصفية شورت."
-
     if high_pos_funding:
         return "🔥 <b>تمويل موجب متطرف مع هدوء سعري/OI:</b> الشرائيون يدفعون تكلفة عالية؛ راقب هبوطاً أو إشارة بيع لتصفية لونج."
 
@@ -486,7 +522,6 @@ def fut_check_symbol(ticker, funding_map):
     qvol = float(ticker.get("quoteVolume", 0.0) or 0.0)
     if qvol < FUT_MIN_QUOTE_VOL_24H:
         return None
-
     if is_stablecoin_like(ticker):
         return None
 
@@ -508,8 +543,7 @@ def fut_check_symbol(ticker, funding_map):
 
     kl15 = fut_get_klines(sym, "15m", 22)
     if kl15 and len(kl15) >= 1:
-        o = float(kl15[-1][1])
-        c = float(kl15[-1][4])
+        o = float(kl15[-1][1]); c = float(kl15[-1][4])
         p_chg = ((c - o) / o * 100.0) if o else None
         if p_chg is not None and abs(p_chg) >= MOVE_15M_PCT:
             reasons.append(f"⚡ حركة 15د {code_ltr(f'{p_chg:+.2f}%')}")
@@ -539,9 +573,20 @@ def fut_check_symbol(ticker, funding_map):
             reasons.append(f"👥 ازدحام بيعي {code_ltr(f'{p_short*100:.0f}%')}")
 
     if not reasons:
-        if sym in fut_last_alert_state:
-            fut_last_alert_state[sym]["sig"] = None
+        st = fut_last_alert_state.get(sym)
+        if st:
+            st["sig"] = ""
         return None
+
+    vol_only = all(("حجم لحظي" in r or "RVOL 15د" in r) for r in reasons)
+    if vol_only:
+        confirmed = (
+            (p_chg is not None and abs(p_chg) >= FUT_VOL_ONLY_MIN_CHG) or
+            (oi_chg is not None and abs(oi_chg) >= FUT_VOL_ONLY_MIN_OI) or
+            abs(funding) >= HIGH_FUNDING_ABS * 2
+        )
+        if not confirmed:
+            return None
 
     sig = fut_trigger_signature(reasons)
     changed, change_reason = fut_meaningful_change(
@@ -561,8 +606,7 @@ def fut_check_symbol(ticker, funding_map):
         c1h_oi = fut_get_oi_change_api(sym, "1h")
         c1h_long, c1h_short = fut_get_long_short_ratio(sym, "1h")
         line1h = fut_context_line("ساعة", c1h_chg, c1h_rvol, c1h_oi, c1h_long, c1h_short)
-        if line1h:
-            ctx_lines.append(line1h)
+        if line1h: ctx_lines.append(line1h)
 
         kl4h = fut_get_klines(sym, "4h", 22)
         c4h_chg = price_change_from_klines(kl4h) if kl4h else None
@@ -570,8 +614,7 @@ def fut_check_symbol(ticker, funding_map):
         c4h_oi = fut_get_oi_change_api(sym, "4h")
         c4h_long, c4h_short = fut_get_long_short_ratio(sym, "4h")
         line4h = fut_context_line("4س", c4h_chg, c4h_rvol, c4h_oi, c4h_long, c4h_short)
-        if line4h:
-            ctx_lines.append(line4h)
+        if line4h: ctx_lines.append(line4h)
 
     if any("حركة 15د" in r for r in reasons):
         icon = "🟢" if (p_chg is not None and p_chg >= 0) else "🔴"
@@ -597,9 +640,7 @@ def fut_check_symbol(ticker, funding_map):
         f"💰 التمويل: {code_ltr(f'{funding*100:+.4f}%')}",
     ]
     if p_long is not None and p_short is not None:
-        lines.append(
-            f"👥 حسابات 15د: {code_ltr(f'{p_long*100:.0f}% شراء / {p_short*100:.0f}% بيع')}"
-        )
+        lines.append(f"👥 حسابات 15د: {code_ltr(f'{p_long*100:.0f}% شراء / {p_short*100:.0f}% بيع')}")
     if ctx_lines:
         lines.append("──────────")
         lines.extend(ctx_lines)
@@ -610,9 +651,7 @@ def fut_check_symbol(ticker, funding_map):
 
     fut_last_alert_ts[sym] = now
     fut_last_alert_state[sym] = {
-        "sig": sig,
-        "price": price,
-        "funding": funding,
+        "sig": sig, "price": price, "funding": funding,
         "oi": oi_chg if oi_chg is not None else 0.0,
         "rvol": p_rvol if p_rvol is not None else 0.0,
         "long": p_long if p_long is not None else 0.0,
@@ -631,22 +670,19 @@ def futures_loop():
             funding_map = fut_get_funding_map()
             tickers = fetch_json(FUT_BASE, "/fapi/v1/ticker/24hr")
             if not tickers:
-                time.sleep(10)
-                continue
+                time.sleep(10); continue
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
                 futures = [ex.submit(fut_check_symbol, t, funding_map) for t in tickers]
                 for fut in as_completed(futures):
                     try:
                         msg = fut.result()
                     except Exception as e:
-                        print("Futures worker error:", e)
-                        continue
+                        print("Futures worker error:", e); continue
                     if msg:
                         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID, msg)
                         time.sleep(0.05)
         except Exception as e:
             print("Futures loop error:", e)
-
         elapsed = time.time() - started
         time.sleep(max(5.0, POLL_INTERVAL_SEC - elapsed))
 
@@ -665,51 +701,38 @@ def spot_load_symbols():
         info = fetch_json(SPOT_BASE, "/api/v3/exchangeInfo")
         syms = set()
         for s in info.get("symbols", []):
-            if s.get("quoteAsset") != "USDT":
-                continue
-            if s.get("status") != "TRADING":
-                continue
-            if not s.get("isSpotTradingAllowed", False):
-                continue
+            if s.get("quoteAsset") != "USDT": continue
+            if s.get("status") != "TRADING": continue
+            if not s.get("isSpotTradingAllowed", False): continue
             syms.add(s.get("symbol"))
         print(f"Valid spot USDT pairs: {len(syms)}")
         return syms
     except Exception as e:
-        print("Spot exchangeInfo error:", e)
-        return set()
+        print("Spot exchangeInfo error:", e); return set()
 
 
 def spot_is_valid(sym):
-    if sym not in spot_valid_symbols:
-        return False
+    if sym not in spot_valid_symbols: return False
     base = sym[:-4]
-    if base in EXCLUDED_BASES:
-        return False
-    if is_excluded_stock(base):
-        return False
-    if ASCII_ONLY and not base.isascii():
-        return False
+    if base in EXCLUDED_BASES: return False
+    if is_excluded_stock(base): return False
+    if ASCII_ONLY and not base.isascii(): return False
     return True
 
 
 def spot_get_klines(sym, interval, limit=22):
     try:
-        return fetch_json(SPOT_BASE, "/api/v3/klines", {
-            "symbol": sym, "interval": interval, "limit": limit
-        })
+        return fetch_json(SPOT_BASE, "/api/v3/klines", {"symbol": sym, "interval": interval, "limit": limit})
     except Exception:
         return None
 
 
 def spot_taker_ratio(kl, current=False):
-    if not kl or len(kl) < 2:
-        return None
+    if not kl or len(kl) < 2: return None
     try:
         k = kl[-1] if current else kl[-2]
-        total_quote = float(k[7])
-        taker_buy_quote = float(k[10])
-        if total_quote > 0:
-            return taker_buy_quote / total_quote
+        tq = float(k[7]); tb = float(k[10])
+        if tq > 0: return tb / tq
     except Exception:
         pass
     return None
@@ -717,48 +740,43 @@ def spot_taker_ratio(kl, current=False):
 
 def spot_context_line(label, chg, rvol, taker):
     parts = []
-    if chg is not None:
-        parts.append(f"{chg:+.2f}%")
-    if rvol is not None:
-        parts.append(f"RVOL {rvol:.2f}x")
-    if taker is not None:
-        parts.append(f"شراء {taker*100:.0f}%")
-    if not parts:
-        return None
+    if chg is not None: parts.append(f"{chg:+.2f}%")
+    if rvol is not None: parts.append(f"RVOL {rvol:.2f}x")
+    if taker is not None: parts.append(f"شراء {taker*100:.0f}%")
+    if not parts: return None
     return f"{label}: {code_ltr(' | '.join(parts))}"
 
 
 def spot_trigger_signature(reasons):
-    types = []
-    if any("حركة 15د" in r for r in reasons): types.append("MOVE")
-    if any("RVOL 15د" in r for r in reasons): types.append("RVOL")
-    if any("حجم لحظي" in r for r in reasons): types.append("LIVEVOL")
-    if any("شراء عدواني لحظي" in r for r in reasons):
-        types.append("LIVEBUY")
-    elif any("شراء عدواني" in r for r in reasons):
-        types.append("BUY")
-    if any("بيع عدواني لحظي" in r for r in reasons):
-        types.append("LIVESELL")
-    elif any("بيع عدواني" in r for r in reasons):
-        types.append("SELL")
-    if any("كسر أعلى 24س" in r for r in reasons): types.append("H24BREAK")
-    if any("كسر أدنى 24س" in r for r in reasons): types.append("L24BREAK")
-    if any("تغير 24س" in r for r in reasons): types.append("BIG24")
-    return ",".join(types)
+    t = []
+    if any("حركة 15د" in r for r in reasons): t.append("MOVE")
+    if any("شراء عدواني لحظي" in r for r in reasons): t.append("LIVEBUY")
+    elif any("شراء عدواني" in r for r in reasons): t.append("BUY")
+    if any("بيع عدواني لحظي" in r for r in reasons): t.append("LIVESELL")
+    elif any("بيع عدواني" in r for r in reasons): t.append("SELL")
+    if any("كسر أعلى 24س" in r for r in reasons): t.append("H24BREAK")
+    if any("كسر أدنى 24س" in r for r in reasons): t.append("L24BREAK")
+    if any("تغير 24س" in r for r in reasons): t.append("BIG24")
+    return ",".join(t)
 
 
 def spot_meaningful_change(sym, sig, price, rvol, taker, chg15):
     prev = spot_last_alert_state.get(sym)
     if not prev:
         return True, "أول تنبيه"
-    if sig != prev.get("sig"):
-        if prev.get("sig") is None:
-            return True, "عاد المحفز بعد اختفائه"
-        return True, "تغير نوع المحفز"
+
+    prev_sig = prev.get("sig") or ""
+
+    if prev_sig == "":
+        return True, "عاد المحفز: " + "، ".join(sig_labels(sig))
+
+    if sig != prev_sig:
+        return True, "تغير نوع المحفز — " + describe_sig_change(prev_sig, sig)
+
     if prev.get("price") and abs(price - prev["price"]) / prev["price"] * 100 >= PRICE_CHANGE_RESEND_PCT:
         return True, f"تغير السعر ({(price - prev['price']) / prev['price'] * 100:+.2f}%)"
     if rvol is not None and prev.get("rvol") is not None:
-        if abs(rvol - prev["rvol"]) >= RVOL_CHANGE_RESEND:
+        if rvol >= 1.5 and abs(rvol - prev["rvol"]) >= RVOL_CHANGE_RESEND:
             return True, f"تغير RVOL ({rvol:.2f}x)"
     if taker is not None and prev.get("taker") is not None:
         if abs(taker - prev["taker"]) >= TAKER_CHANGE_RESEND:
@@ -776,15 +794,10 @@ def spot_build_explanation(p_chg, p_rvol, live_vol, taker, taker_live,
     vals = [x for x in (p_chg, c1h_chg, c4h_chg) if x is not None]
     trend = sum(vals) / len(vals) if vals else 0.0
 
-    high_vol = (p_rvol is not None and p_rvol >= RVOL_15M_MIN) or \
-               (live_vol is not None and live_vol >= LIVE_VOL_MULT)
+    high_vol = (p_rvol is not None and p_rvol >= RVOL_15M_MIN) or (live_vol is not None and live_vol >= LIVE_VOL_MULT)
+    buy_aggr = (taker is not None and taker >= TAKER_HIGH) or (taker_live is not None and taker_live >= TAKER_HIGH)
+    sell_aggr = (taker is not None and taker <= TAKER_LOW) or (taker_live is not None and taker_live <= TAKER_LOW)
 
-    buy_aggr = (taker is not None and taker >= TAKER_HIGH) or \
-               (taker_live is not None and taker_live >= TAKER_HIGH)
-    sell_aggr = (taker is not None and taker <= TAKER_LOW) or \
-                (taker_live is not None and taker_live <= TAKER_LOW)
-
-    # أولوية لأحداث 24س لأنها الأهم
     if breakout_high:
         if buy_aggr and high_vol:
             return "🚀 <b>اختراق أعلى 24س بشراء عدواني:</b> السعر عند قمة اليوم مع حجم مرتفع وشراء مسيطر — احتمال استمرار الاختراق إذا ثبت فوق القمة."
@@ -817,25 +830,18 @@ def spot_build_explanation(p_chg, p_rvol, live_vol, taker, taker_live,
 
     if dir_up and high_vol and buy_aggr:
         return "🟢 <b>اختراق / شراء عدواني:</b> صعود مع حجم مرتفع وشراء عدواني مسيطر — احتمال استمرار إذا حافظ السوق على الزخم."
-
     if dir_up and high_vol and not buy_aggr:
         return "🟠 <b>ارتفاع هش:</b> صعود بحجم مرتفع لكن الشراء غير عدواني — قد يكون فخاً صعودياً أو تصريفاً تدريجياً."
-
     if dir_up and buy_aggr and not high_vol:
         return "🟢 <b>تراكم مبكر:</b> صعود مع شراء عدواني دون حجم انفجاري — راقب اختراقاً بحجم أعلى."
-
     if dir_down and high_vol and sell_aggr:
         return "🔴 <b>تصريف / ضغط بيعي:</b> هبوط مع حجم مرتفع وبيع عدواني — احتمال استمرار الهبوط."
-
     if dir_down and high_vol and not sell_aggr:
         return "🟠 <b>هبوط بامتصاص:</b> هبوط بحجم مرتفع لكن الشراء لم يستسلم — قد يكون تجميعاً مبكراً."
-
     if dir_down and sell_aggr and not high_vol:
         return "🔴 <b>بيع هادئ:</b> هبوط مع بيع عدواني دون حجم كبير — ضغط متدرج."
-
     if dir_down and buy_aggr:
         return "🟢 <b>امتصاص / تجميع محتمل:</b> السعر يهبط لكن المشترون عدوانيون — تجميع مبكر محتمل؛ انتظر تأكيد انعكاس."
-
     if dir_up and sell_aggr:
         return "🔴 <b>تصريف في القوة:</b> السعر يصعد لكن البائعون عدوانيون — احتمال توزيع على المشترين."
 
@@ -846,7 +852,6 @@ def spot_build_explanation(p_chg, p_rvol, live_vol, taker, taker_live,
 
     if buy_aggr:
         return "🟢 <b>شراء عدواني:</b> نسبة الشراء في الشمعة مرتفعة — راقب استمرار الزخم."
-
     if sell_aggr:
         return "🔴 <b>بيع عدواني:</b> نسبة البيع في الشمعة مرتفعة — ضغط بيعي."
 
@@ -855,21 +860,14 @@ def spot_build_explanation(p_chg, p_rvol, live_vol, taker, taker_live,
 
 def spot_check_symbol(ticker):
     sym = ticker.get("symbol", "")
-    if not spot_is_valid(sym):
-        return None
-
+    if not spot_is_valid(sym): return None
     qvol = float(ticker.get("quoteVolume", 0.0) or 0.0)
-    if qvol < SPOT_MIN_QUOTE_VOL_24H:
-        return None
-
-    if is_stablecoin_like(ticker):
-        return None
+    if qvol < SPOT_MIN_QUOTE_VOL_24H: return None
+    if is_stablecoin_like(ticker): return None
 
     price = float(ticker.get("lastPrice", 0.0) or 0.0)
     now = time.time()
-
-    if now - spot_last_alert_ts.get(sym, 0.0) < CHANGE_COOLDOWN_SEC:
-        return None
+    if now - spot_last_alert_ts.get(sym, 0.0) < CHANGE_COOLDOWN_SEC: return None
 
     chg_24h = float(ticker.get("priceChangePercent", 0.0) or 0.0)
     high_24h = float(ticker.get("highPrice", 0.0) or 0.0)
@@ -888,15 +886,13 @@ def spot_check_symbol(ticker):
 
     kl15 = spot_get_klines(sym, "15m", 22)
     if kl15 and len(kl15) >= 1:
-        o = float(kl15[-1][1])
-        c = float(kl15[-1][4])
+        o = float(kl15[-1][1]); c = float(kl15[-1][4])
         p_chg = ((c - o) / o * 100.0) if o else None
         try:
             open_ts = float(kl15[-1][0]) / 1000.0
             elapsed = now - open_ts
         except Exception:
             elapsed = 0.0
-
         if p_chg is not None and abs(p_chg) >= MOVE_15M_PCT:
             reasons.append(f"⚡ حركة 15د {code_ltr(f'{p_chg:+.2f}%')}")
 
@@ -932,9 +928,22 @@ def spot_check_symbol(ticker):
         reasons.append(f"{arrow} تغير 24س {code_ltr(f'{chg_24h:+.2f}%')}")
 
     if not reasons:
-        if sym in spot_last_alert_state:
-            spot_last_alert_state[sym]["sig"] = None
+        st = spot_last_alert_state.get(sym)
+        if st:
+            st["sig"] = ""
         return None
+
+    taker_only = all(("شراء عدواني" in r or "بيع عدواني" in r) for r in reasons)
+    if taker_only:
+        confirmed = (
+            (p_chg is not None and abs(p_chg) >= SPOT_TAKER_ONLY_MIN_CHG) or
+            (p_rvol is not None and p_rvol >= SPOT_TAKER_ONLY_MIN_RVOL) or
+            (live_vol is not None and live_vol >= 1.2) or
+            abs(chg_24h) >= SPOT_TAKER_ONLY_MIN_24H or
+            breakout_high or breakdown_low
+        )
+        if not confirmed:
+            return None
 
     sig = spot_trigger_signature(reasons)
     changed, change_reason = spot_meaningful_change(sym, sig, price, p_rvol, taker, p_chg)
@@ -951,33 +960,24 @@ def spot_check_symbol(ticker):
         c1h_rvol = rvol_from_klines(kl1h, completed=True) if kl1h else None
         c1h_taker = spot_taker_ratio(kl1h, current=False) if kl1h else None
         line = spot_context_line("ساعة", c1h_chg, c1h_rvol, c1h_taker)
-        if line:
-            ctx_lines.append(line)
+        if line: ctx_lines.append(line)
 
         kl4h = spot_get_klines(sym, "4h", 22)
         c4h_chg = price_change_from_klines(kl4h) if kl4h else None
         c4h_rvol = rvol_from_klines(kl4h, completed=True) if kl4h else None
         c4h_taker = spot_taker_ratio(kl4h, current=False) if kl4h else None
         line = spot_context_line("4س", c4h_chg, c4h_rvol, c4h_taker)
-        if line:
-            ctx_lines.append(line)
+        if line: ctx_lines.append(line)
 
     if any("حركة 15د" in r for r in reasons):
         icon = "🟢" if (p_chg is not None and p_chg >= 0) else "🔴"
-    elif any("شراء عدواني" in r for r in reasons):
-        icon = "🟢"
-    elif any("بيع عدواني" in r for r in reasons):
-        icon = "🔴"
-    elif any("كسر أعلى 24س" in r for r in reasons):
-        icon = "🚀"
-    elif any("كسر أدنى 24س" in r for r in reasons):
-        icon = "🩸"
-    else:
-        icon = "📊"
+    elif any("شراء عدواني" in r for r in reasons): icon = "🟢"
+    elif any("بيع عدواني" in r for r in reasons): icon = "🔴"
+    elif any("كسر أعلى 24س" in r for r in reasons): icon = "🚀"
+    elif any("كسر أدنى 24س" in r for r in reasons): icon = "🩸"
+    else: icon = "📊"
 
-    taker_live_for_expl = taker_now if (
-        SPOT_LIVE_TAKER_ENABLED and elapsed >= SPOT_LIVE_TAKER_MIN_ELAPSED
-    ) else None
+    taker_live_for_expl = taker_now if (SPOT_LIVE_TAKER_ENABLED and elapsed >= SPOT_LIVE_TAKER_MIN_ELAPSED) else None
 
     explanation = spot_build_explanation(
         p_chg, p_rvol, live_vol, taker, taker_live_for_expl,
@@ -997,16 +997,9 @@ def spot_check_symbol(ticker):
         lines.append(taker_line)
 
     lines.append("──────────")
-    if ctx_lines:
-        lines.extend(ctx_lines)
-
+    if ctx_lines: lines.extend(ctx_lines)
     if chg_24h is not None and dist_high is not None and dist_low is not None:
-        lines.append(
-            f"24س: {code_ltr(f'{chg_24h:+.2f}%')} | "
-            f"من الأعلى: {code_ltr(f'{dist_high:+.2f}%')} | "
-            f"من الأدنى: {code_ltr(f'{dist_low:+.2f}%')}"
-        )
-
+        lines.append(f"24س: {code_ltr(f'{chg_24h:+.2f}%')} | من الأعلى: {code_ltr(f'{dist_high:+.2f}%')} | من الأدنى: {code_ltr(f'{dist_low:+.2f}%')}")
     lines.append("──────────")
     lines.append(f"🧠 <b>القراءة:</b> {explanation}")
     if change_reason and change_reason not in ("أول تنبيه", ""):
@@ -1014,8 +1007,7 @@ def spot_check_symbol(ticker):
 
     spot_last_alert_ts[sym] = now
     spot_last_alert_state[sym] = {
-        "sig": sig,
-        "price": price,
+        "sig": sig, "price": price,
         "rvol": p_rvol if p_rvol is not None else 0.0,
         "taker": taker if taker is not None else 0.0,
         "chg15": p_chg if p_chg is not None else 0.0,
@@ -1032,22 +1024,19 @@ def spot_loop():
         try:
             tickers = fetch_json(SPOT_BASE, "/api/v3/ticker/24hr")
             if not tickers:
-                time.sleep(10)
-                continue
+                time.sleep(10); continue
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
                 futures = [ex.submit(spot_check_symbol, t) for t in tickers]
                 for fut in as_completed(futures):
                     try:
                         msg = fut.result()
                     except Exception as e:
-                        print("Spot worker error:", e)
-                        continue
+                        print("Spot worker error:", e); continue
                     if msg:
                         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID, msg)
                         time.sleep(0.05)
         except Exception as e:
             print("Spot loop error:", e)
-
         elapsed = time.time() - started
         time.sleep(max(5.0, POLL_INTERVAL_SEC - elapsed))
 
@@ -1057,9 +1046,11 @@ def spot_loop():
 # ============================================================
 
 def main():
-    global spot_valid_symbols
-
+    global spot_valid_symbols, AUTO_TRADFI_BASES
     print(f"Futures vol threshold: {FUT_MIN_QUOTE_VOL_24H/1e6:.1f}M | Spot vol threshold: {SPOT_MIN_QUOTE_VOL_24H/1e6:.1f}M")
+
+    if EXCLUDE_STOCKS:
+        AUTO_TRADFI_BASES = load_auto_tradfi()
 
     if not FUT_BOT_TOKEN or not FUT_CHAT_ID:
         print("WARNING: FUT_BOT_TOKEN / FUT_CHAT_ID missing -> futures disabled")
@@ -1068,30 +1059,23 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج v11 (فيوتشر + سبوت) يعمل الآن.\n"
+                     "✅ بوت التنبيهات المدمج v13 (فيوتشر + سبوت) يعمل الآن.\n"
                      "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت v11 يعمل الآن (حد الحجم 5M).")
+                     "✅ بوت تنبيهات السبوت v13 يعمل الآن (حد الحجم 5M).")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()
 
     threads = []
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
-        t = threading.Thread(target=futures_loop, daemon=True)
-        t.start()
-        threads.append(t)
+        t = threading.Thread(target=futures_loop, daemon=True); t.start(); threads.append(t)
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
-        t = threading.Thread(target=spot_loop, daemon=True)
-        t.start()
-        threads.append(t)
-
+        t = threading.Thread(target=spot_loop, daemon=True); t.start(); threads.append(t)
     if not threads:
-        print("No bot configuration found. Exiting.")
-        return
-
+        print("No bot configuration found. Exiting."); return
     while True:
         time.sleep(60)
 

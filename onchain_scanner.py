@@ -18,7 +18,7 @@ MAX_WORKERS = int(os.getenv("MAX_WORKERS", "8"))
 CHANGE_COOLDOWN_SEC = int(os.getenv("CHANGE_COOLDOWN_SEC", "180"))
 
 FUT_MIN_QUOTE_VOL_24H = float(os.getenv("FUT_MIN_QUOTE_VOL_24H", os.getenv("MIN_QUOTE_VOL_24H", "20000000")))
-SPOT_MIN_QUOTE_VOL_24H = float(os.getenv("SPOT_MIN_QUOTE_VOL_24H", "5000000"))
+SPOT_MIN_QUOTE_VOL_24H = float(os.getenv("SPOT_MIN_QUOTE_VOL_24H", "2000000"))
 
 MOVE_15M_PCT = float(os.getenv("MOVE_15M_PCT", "3.0"))
 RVOL_15M_MIN = float(os.getenv("RVOL_15M_MIN", "2.0"))

@@ -161,7 +161,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/14.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/15.0"})
         _local.session = s
     return _local.session
 
@@ -631,7 +631,7 @@ def fut_check_symbol(ticker, funding_map):
     )
 
     lines = [
-        f"{icon} <b>[فيوتشر] {ltr(sym)}</b>",
+        f"🟦 {icon} <b>[فيوتشر] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
         f"⚡ المحفزات: {' • '.join(reasons)}",
         f"💰 التمويل: {code_ltr(f'{funding*100:+.4f}%')}",
@@ -983,7 +983,7 @@ def spot_check_symbol(ticker):
     )
 
     lines = [
-        f"{icon} <b>[سبوت] {ltr(sym)}</b>",
+        f"🟩 {icon} <b>[سبوت] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
         f"⚡ المحفزات: {' • '.join(reasons)}",
     ]
@@ -1169,7 +1169,7 @@ def scr_repeat_reason(sym, sig_types, price, funding, trd15, trd1h, rvol15, oi1h
         parts.append("اختفت إشارات: " + "، ".join(SCR_LABELS.get(x, x) for x in removed))
 
     old_price = prev.get("price")
-    if old_price and abs(price - old_price) / old_price * 100 >= 0.3:
+    if old_price and abs(price - old_price) / old_price * 100 >= 1.0:
         parts.append(f"تغير السعر ({(price - old_price) / old_price * 100:+.2f}%)")
 
     old_funding = prev.get("funding", 0.0)
@@ -1265,6 +1265,10 @@ def scr_check_symbol(ticker, funding_map):
         sym, sig_types, price, funding, trd15, trd1h, rvol15, oi1h
     )
 
+    # منع الإرسال الدوري الفارغ (لا تغيير جوهري)
+    if repeat_reason and repeat_reason.startswith("إعادة إرسال دورية"):
+        return None
+
     meaning = scr_build_meaning(sig_types, funding, oi1h, trd15, trd1h, rvol15)
 
     summary = []
@@ -1278,7 +1282,7 @@ def scr_check_symbol(ticker, funding_map):
         summary.append(f"OI1H {oi1h:+.2f}%")
 
     lines = [
-        f"🎯 <b>[رادار التأكيد] {ltr(sym)}</b>",
+        f"🟨 <b>[رادار التأكيد] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol / 1e6:.1f}M')}",
         f"⚡ الإشارات ({len(signals)}): {' • '.join(signals)}",
         f"💰 التمويل: {code_ltr(f'{funding * 100:+.4f}%')}",
@@ -1363,12 +1367,12 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج v14 (فيوتشر + سبوت + رادار التأكيد) يعمل الآن.\n"
-                     "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري • 🎯 [رادار التأكيد] = إشارات مجتمعة")
+                     "✅ بوت التنبيهات المدمج v15 يعمل الآن.\n"
+                     "🟦 [فيوتشر] • 🟩 [سبوت] • 🟨 [رادار التأكيد]")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت v14 يعمل الآن (حد الحجم 2M).")
+                     "✅ بوت تنبيهات السبوت v15 يعمل الآن (حد الحجم 2M).")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()

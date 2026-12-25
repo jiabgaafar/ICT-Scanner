@@ -95,7 +95,6 @@ def code_ltr(s):
     return f"<code>{LTR}{s}{LTR}</code>"
 
 
-# ===== أسماء المحفزات لعرض سبب التكرار بدقة =====
 SIG_LABELS = {
     "MOVE": "⚡ حركة 15د",
     "RVOL": "📊 RVOL 15د",
@@ -115,13 +114,13 @@ SIG_LABELS = {
 }
 
 
-def sig_labels(sig: str):
+def sig_labels(sig):
     if not sig:
         return []
     return [SIG_LABELS.get(x, x) for x in sig.split(",") if x]
 
 
-def describe_sig_change(old_sig: str, new_sig: str):
+def describe_sig_change(old_sig, new_sig):
     old = set(x for x in (old_sig or "").split(",") if x)
     new = set(x for x in (new_sig or "").split(",") if x)
     added = new - old
@@ -162,7 +161,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/13.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/14.0"})
         _local.session = s
     return _local.session
 
@@ -407,11 +406,9 @@ def fut_meaningful_change(sym, sig, price, funding, oi_chg, rvol_15m, long15, ch
 
     prev_sig = prev.get("sig") or ""
 
-    # كان المحفز قد اختفى ثم عاد
     if prev_sig == "":
         return True, "عاد المحفز: " + "، ".join(sig_labels(sig))
 
-    # تغيرت تركيبة المحفزات
     if sig != prev_sig:
         return True, "تغير نوع المحفز — " + describe_sig_change(prev_sig, sig)
 
@@ -1042,6 +1039,313 @@ def spot_loop():
 
 
 # ============================================================
+# ==================== رادار التأكيد (وحدة مستقلة) ==========
+# ============================================================
+
+SCREENER_BOT_TOKEN = (os.getenv("SCREENER_BOT_TOKEN") or FUT_BOT_TOKEN).strip()
+SCREENER_CHAT_ID = (os.getenv("SCREENER_CHAT_ID") or FUT_CHAT_ID).strip()
+
+SCREENER_POLL_SEC = int(os.getenv("SCREENER_POLL_SEC", "90"))
+SCREENER_COOLDOWN_SEC = int(os.getenv("SCREENER_COOLDOWN_SEC", "600"))
+SCREENER_MIN_VOL = float(os.getenv("SCREENER_MIN_VOL", "20000000"))
+SCREENER_MAX_SYMBOLS = int(os.getenv("SCREENER_MAX_SYMBOLS", "150"))
+
+SCREENER_TRD15_MIN = float(os.getenv("SCREENER_TRD15_MIN", "2.0"))
+SCREENER_TRD1H_MIN = float(os.getenv("SCREENER_TRD1H_MIN", "1.8"))
+SCREENER_RVOL15_MIN = float(os.getenv("SCREENER_RVOL15_MIN", "1.8"))
+SCREENER_OI1H_MIN = float(os.getenv("SCREENER_OI1H_MIN", "2.5"))
+SCREENER_FUNDING_ABS = float(os.getenv("SCREENER_FUNDING_ABS", "0.0008"))
+SCREENER_MIN_SIGNALS = int(os.getenv("SCREENER_MIN_SIGNALS", "2"))
+
+scr_last_ts = {}
+scr_last_state = {}
+
+SCR_LABELS = {
+    "TRD15": "قفزة صفقات 15د",
+    "TRD1H": "قفزة صفقات 1س",
+    "RVOL15": "RVOL 15د",
+    "OI_UP": "ارتفاع OI 1س",
+    "OI_DOWN": "انخفاض OI 1س",
+    "FUND_POS": "تمويل موجب",
+    "FUND_NEG": "تمويل سالب",
+}
+
+
+def scr_trades_ratio(kl, completed=True):
+    if not kl or len(kl) < 21:
+        return None
+    try:
+        cur = float(kl[-2][8]) if completed else float(kl[-1][8])
+        prev = [float(k[8]) for k in (kl[-22:-2] if completed else kl[:-1])]
+        if not prev:
+            return None
+        avg = sum(prev) / len(prev)
+        return cur / avg if avg > 0 else None
+    except Exception:
+        return None
+
+
+def scr_oi_change_1h(sym):
+    try:
+        d = fetch_json(FUT_BASE, "/futures/data/openInterestHist",
+                       {"symbol": sym, "period": "1h", "limit": 2})
+        if d and len(d) >= 2:
+            prev = float(d[-2]["sumOpenInterest"])
+            cur = float(d[-1]["sumOpenInterest"])
+            if prev > 0:
+                return (cur - prev) / prev * 100.0
+    except Exception:
+        pass
+    return None
+
+
+def scr_build_meaning(sig_types, funding, oi1h, trd15, trd1h, rvol15):
+    has_activity = ("TRD15" in sig_types) or ("TRD1H" in sig_types) or ("RVOL15" in sig_types)
+    oi_up = "OI_UP" in sig_types
+    oi_down = "OI_DOWN" in sig_types
+    fund_pos = funding >= SCREENER_FUNDING_ABS
+    fund_neg = funding <= -SCREENER_FUNDING_ABS
+
+    if has_activity and oi_up and fund_pos:
+        return ("نشاط تداول/سيولة غير اعتيادي مع ارتفاع OI وتمويل موجب: أموال جديدة تدخل مع ازدحام شرائي. "
+                "قد يكون اندفاعاً صعودياً، لكنه يرفع خطر تصفية اللونج عند أي انعكاس مفاجئ.")
+
+    if has_activity and oi_up and fund_neg:
+        return ("نشاط تداول/سيولة غير اعتيادي مع ارتفاع OI وتمويل سالب: مراكز جديدة تُفتح مع ازدحام بيعي. "
+                "قد يكون ضغط بيعي، مع احتمال سكويز شورت إذا صعد السعر بقوة.")
+
+    if has_activity and oi_down and fund_pos:
+        return ("نشاط تداول/سيولة مرتفع مع انخفاض OI وتمويل موجب: إغلاق مراكز شرائية/تصفية لونج محتملة. "
+                "الحركة مدعومة بإغلاق مراكز لا بفتح شراء جديد.")
+
+    if has_activity and oi_down and fund_neg:
+        return ("نشاط تداول/سيولة مرتفع مع انخفاض OI وتمويل سالب: إغلاق مراكز بيعية/تغطية شورت محتملة. "
+                "الحركة مدعومة بإغلاق مراكز لا بفتح جديد.")
+
+    if has_activity and oi_up:
+        return ("نشاط تداول/سيولة غير اعتيادي مع ارتفاع OI: أموال جديدة تدخل السوق ومراكز جديدة تُفتح. "
+                "راقب اتجاه السعر والتمويل لتحديد ما إذا كان شراءً أم بيعاً.")
+
+    if has_activity and oi_down:
+        return ("نشاط تداول/سيولة مرتفع مع انخفاض OI: غالباً إغلاق مراكز/تصفيات. "
+                "الحركة قد تكون هشة لأنها ناتجة عن تقليص مراكز لا عن فتح مراكز جديدة.")
+
+    if has_activity and fund_pos:
+        return ("نشاط تداول/سيولة غير اعتيادي مع تمويل موجب: السوق مزدحم بالشراء. "
+                "احترس من خطر تصفية اللونج عند أي هبوط مفاجئ.")
+
+    if has_activity and fund_neg:
+        return ("نشاط تداول/سيولة غير اعتيادي مع تمويل سالب: السوق مزدحم بالبيع. "
+                "احترس من احتمال سكويز شورت عند أي ارتداد.")
+
+    if has_activity:
+        return ("نشاط تداول/سيولة غير اعتيادي دون تأكيد واضح من OI أو التمويل. "
+                "إشارة للمراقبة وليست تأكيداً للاتجاه.")
+
+    if fund_pos:
+        return "تمويل موجب متطرف: ازدحام شرائي؛ خطر تصفية لونج عند الانعكاس."
+
+    if fund_neg:
+        return "تمويل سالب متطرف: ازدحام بيعي؛ احتمال سكويز شورت عند الارتداد."
+
+    return "اجتماع إشارات فنية متعددة؛ يلزم تأكيد إضافي من السعر والحجم."
+
+
+def scr_repeat_reason(sym, sig_types, price, funding, trd15, trd1h, rvol15, oi1h):
+    prev = scr_last_state.get(sym)
+    if not prev:
+        return ""
+
+    parts = []
+    old_types = set(prev.get("types", []))
+    new_types = set(sig_types)
+
+    added = new_types - old_types
+    removed = old_types - new_types
+
+    if added:
+        parts.append("ظهرت إشارات: " + "، ".join(SCR_LABELS.get(x, x) for x in added))
+    if removed:
+        parts.append("اختفت إشارات: " + "، ".join(SCR_LABELS.get(x, x) for x in removed))
+
+    old_price = prev.get("price")
+    if old_price and abs(price - old_price) / old_price * 100 >= 0.3:
+        parts.append(f"تغير السعر ({(price - old_price) / old_price * 100:+.2f}%)")
+
+    old_funding = prev.get("funding", 0.0)
+    if abs(funding - old_funding) >= 0.0003:
+        parts.append(f"تغير التمويل ({funding * 100:+.4f}%)")
+
+    old_oi = prev.get("oi1h")
+    if oi1h is not None and old_oi is not None and abs(oi1h - old_oi) >= 0.5:
+        parts.append(f"تغير OI 1س ({oi1h:+.2f}%)")
+
+    old_trd15 = prev.get("trd15")
+    if trd15 is not None and old_trd15 is not None and abs(trd15 - old_trd15) >= 0.5:
+        parts.append(f"تغير TRD15 ({trd15:.2f}x)")
+
+    old_trd1h = prev.get("trd1h")
+    if trd1h is not None and old_trd1h is not None and abs(trd1h - old_trd1h) >= 0.5:
+        parts.append(f"تغير TRD1H ({trd1h:.2f}x)")
+
+    old_rvol = prev.get("rvol15")
+    if rvol15 is not None and old_rvol is not None and abs(rvol15 - old_rvol) >= 0.5:
+        parts.append(f"تغير RVOL15 ({rvol15:.2f}x)")
+
+    if parts:
+        return "؛ ".join(parts)
+
+    return "إعادة إرسال دورية بعد انتهاء مدة التهدئة (لا يوجد تغيير جوهري في القيم)."
+
+
+def scr_check_symbol(ticker, funding_map):
+    sym = ticker.get("symbol", "")
+    if not fut_is_valid_symbol(sym):
+        return None
+
+    qvol = float(ticker.get("quoteVolume", 0.0) or 0.0)
+    if qvol < SCREENER_MIN_VOL:
+        return None
+    if is_stablecoin_like(ticker):
+        return None
+
+    now = time.time()
+    if now - scr_last_ts.get(sym, 0.0) < SCREENER_COOLDOWN_SEC:
+        return None
+
+    signals = []
+    sig_types = []
+
+    trd15 = trd1h = rvol15 = oi1h = None
+    funding = funding_map.get(sym, 0.0)
+
+    kl15 = fut_get_klines(sym, "15m", 22)
+    if kl15 and len(kl15) >= 22:
+        trd15 = scr_trades_ratio(kl15, completed=True)
+        rvol15 = rvol_from_klines(kl15, completed=True)
+
+        if trd15 is not None and trd15 >= SCREENER_TRD15_MIN:
+            sig_types.append("TRD15")
+            signals.append(f"🔢 قفزة صفقات 15د {code_ltr(f'{trd15:.2f}x')}")
+
+        if rvol15 is not None and rvol15 >= SCREENER_RVOL15_MIN:
+            sig_types.append("RVOL15")
+            signals.append(f"📊 RVOL 15د {code_ltr(f'{rvol15:.2f}x')}")
+
+    kl1h = fut_get_klines(sym, "1h", 22)
+    if kl1h and len(kl1h) >= 22:
+        trd1h = scr_trades_ratio(kl1h, completed=True)
+        if trd1h is not None and trd1h >= SCREENER_TRD1H_MIN:
+            sig_types.append("TRD1H")
+            signals.append(f"🔢 قفزة صفقات 1س {code_ltr(f'{trd1h:.2f}x')}")
+
+    oi1h = scr_oi_change_1h(sym)
+    if oi1h is not None and abs(oi1h) >= SCREENER_OI1H_MIN:
+        if oi1h > 0:
+            sig_types.append("OI_UP")
+            signals.append(f"📈 تغير OI 1س {code_ltr(f'{oi1h:+.2f}%')}")
+        else:
+            sig_types.append("OI_DOWN")
+            signals.append(f"📉 تغير OI 1س {code_ltr(f'{oi1h:+.2f}%')}")
+
+    if abs(funding) >= SCREENER_FUNDING_ABS:
+        if funding >= 0:
+            sig_types.append("FUND_POS")
+            signals.append(f"🔥 تمويل موجب {code_ltr(f'{funding * 100:+.4f}%')}")
+        else:
+            sig_types.append("FUND_NEG")
+            signals.append(f"🧊 تمويل سالب {code_ltr(f'{funding * 100:+.4f}%')}")
+
+    if len(signals) < SCREENER_MIN_SIGNALS:
+        return None
+
+    price = float(ticker.get("lastPrice", 0.0) or 0.0)
+
+    repeat_reason = scr_repeat_reason(
+        sym, sig_types, price, funding, trd15, trd1h, rvol15, oi1h
+    )
+
+    meaning = scr_build_meaning(sig_types, funding, oi1h, trd15, trd1h, rvol15)
+
+    summary = []
+    if trd15 is not None:
+        summary.append(f"TRD15 {trd15:.2f}x")
+    if trd1h is not None:
+        summary.append(f"TRD1H {trd1h:.2f}x")
+    if rvol15 is not None:
+        summary.append(f"RVOL15 {rvol15:.2f}x")
+    if oi1h is not None:
+        summary.append(f"OI1H {oi1h:+.2f}%")
+
+    lines = [
+        f"🎯 <b>[رادار التأكيد] {ltr(sym)}</b>",
+        f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol / 1e6:.1f}M')}",
+        f"⚡ الإشارات ({len(signals)}): {' • '.join(signals)}",
+        f"💰 التمويل: {code_ltr(f'{funding * 100:+.4f}%')}",
+    ]
+
+    if summary:
+        lines.append("📊 " + code_ltr(" | ".join(summary)))
+
+    lines.append("──────────")
+    lines.append(f"🧭 <b>دلالة السلوك:</b> {meaning}")
+
+    if repeat_reason:
+        lines.append(f"🔁 <b>سبب التكرار:</b> {repeat_reason}")
+
+    scr_last_ts[sym] = now
+    scr_last_state[sym] = {
+        "types": sig_types,
+        "price": price,
+        "funding": funding,
+        "trd15": trd15 if trd15 is not None else 0.0,
+        "trd1h": trd1h if trd1h is not None else 0.0,
+        "rvol15": rvol15 if rvol15 is not None else 0.0,
+        "oi1h": oi1h if oi1h is not None else 0.0,
+        "ts": now,
+    }
+    return "\n".join(lines)
+
+
+def screener_loop():
+    if not SCREENER_BOT_TOKEN or not SCREENER_CHAT_ID:
+        print("Confirmation radar disabled: missing token/chat_id")
+        return
+
+    print("Confirmation radar loop started.")
+    while True:
+        started = time.time()
+        try:
+            funding_map = fut_get_funding_map()
+            tickers = fetch_json(FUT_BASE, "/fapi/v1/ticker/24hr")
+
+            if tickers:
+                tickers_sorted = sorted(
+                    tickers,
+                    key=lambda t: float(t.get("quoteVolume", 0) or 0),
+                    reverse=True
+                )
+                tickers_use = tickers_sorted[:SCREENER_MAX_SYMBOLS]
+
+                with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+                    futures = [ex.submit(scr_check_symbol, t, funding_map) for t in tickers_use]
+                    for fut in as_completed(futures):
+                        try:
+                            msg = fut.result()
+                        except Exception as e:
+                            print("Confirmation radar worker error:", e)
+                            continue
+                        if msg:
+                            send_tg_html(SCREENER_BOT_TOKEN, SCREENER_CHAT_ID, msg)
+                            time.sleep(0.05)
+        except Exception as e:
+            print("Confirmation radar loop error:", e)
+
+        elapsed = time.time() - started
+        time.sleep(max(5.0, SCREENER_POLL_SEC - elapsed))
+
+
+# ============================================================
 # ========================= التشغيل ==========================
 # ============================================================
 
@@ -1059,12 +1363,12 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج v13 (فيوتشر + سبوت) يعمل الآن.\n"
-                     "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري")
+                     "✅ بوت التنبيهات المدمج v14 (فيوتشر + سبوت + رادار التأكيد) يعمل الآن.\n"
+                     "📊 [فيوتشر] = عقود دائمة • 📡 [سبوت] = سوق فوري • 🎯 [رادار التأكيد] = إشارات مجتمعة")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت v13 يعمل الآن (حد الحجم 5M).")
+                     "✅ بوت تنبيهات السبوت v14 يعمل الآن (حد الحجم 2M).")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()
@@ -1074,6 +1378,9 @@ def main():
         t = threading.Thread(target=futures_loop, daemon=True); t.start(); threads.append(t)
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         t = threading.Thread(target=spot_loop, daemon=True); t.start(); threads.append(t)
+    if SCREENER_BOT_TOKEN and SCREENER_CHAT_ID:
+        t = threading.Thread(target=screener_loop, daemon=True); t.start(); threads.append(t)
+
     if not threads:
         print("No bot configuration found. Exiting."); return
     while True:

@@ -161,7 +161,7 @@ _local = threading.local()
 def get_session():
     if not hasattr(_local, "session"):
         s = requests.Session()
-        s.headers.update({"User-Agent": "CombinedAlerts/15.0"})
+        s.headers.update({"User-Agent": "CombinedAlerts/16.0"})
         _local.session = s
     return _local.session
 
@@ -630,6 +630,9 @@ def fut_check_symbol(ticker, funding_map):
         c4h_chg, c4h_oi, c4h_long, c4h_short
     )
 
+    prev_count = (fut_last_alert_state.get(sym) or {}).get("count", 0)
+    new_count = prev_count + 1
+
     lines = [
         f"🟦 {icon} <b>[فيوتشر] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
@@ -644,7 +647,7 @@ def fut_check_symbol(ticker, funding_map):
     lines.append("──────────")
     lines.append(f"🧠 <b>القراءة:</b> {explanation}")
     if change_reason and change_reason not in ("أول تنبيه", ""):
-        lines.append(f"🔁 <b>سبب التكرار:</b> {change_reason}")
+        lines.append(f"🔁 <b>سبب التكرار (تكرار رقم {new_count}):</b> {change_reason}")
 
     fut_last_alert_ts[sym] = now
     fut_last_alert_state[sym] = {
@@ -653,6 +656,7 @@ def fut_check_symbol(ticker, funding_map):
         "rvol": p_rvol if p_rvol is not None else 0.0,
         "long": p_long if p_long is not None else 0.0,
         "chg15": p_chg if p_chg is not None else 0.0,
+        "count": new_count,
         "ts": now,
     }
     return "\n".join(lines)
@@ -982,6 +986,9 @@ def spot_check_symbol(ticker):
         breakout_high, breakdown_low, big_move_24h, chg_24h
     )
 
+    prev_count = (spot_last_alert_state.get(sym) or {}).get("count", 0)
+    new_count = prev_count + 1
+
     lines = [
         f"🟩 {icon} <b>[سبوت] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol/1e6:.1f}M')}",
@@ -1000,7 +1007,7 @@ def spot_check_symbol(ticker):
     lines.append("──────────")
     lines.append(f"🧠 <b>القراءة:</b> {explanation}")
     if change_reason and change_reason not in ("أول تنبيه", ""):
-        lines.append(f"🔁 <b>سبب التكرار:</b> {change_reason}")
+        lines.append(f"🔁 <b>سبب التكرار (تكرار رقم {new_count}):</b> {change_reason}")
 
     spot_last_alert_ts[sym] = now
     spot_last_alert_state[sym] = {
@@ -1008,6 +1015,7 @@ def spot_check_symbol(ticker):
         "rvol": p_rvol if p_rvol is not None else 0.0,
         "taker": taker if taker is not None else 0.0,
         "chg15": p_chg if p_chg is not None else 0.0,
+        "count": new_count,
         "ts": now,
     }
     return "\n".join(lines)
@@ -1281,6 +1289,9 @@ def scr_check_symbol(ticker, funding_map):
     if oi1h is not None:
         summary.append(f"OI1H {oi1h:+.2f}%")
 
+    prev_count_scr = (scr_last_state.get(sym) or {}).get("count", 0)
+    new_count_scr = prev_count_scr + 1
+
     lines = [
         f"🟨 <b>[رادار التأكيد] {ltr(sym)}</b>",
         f"💵 السعر: {code_ltr(f'${price}')} | 📦 حجم 24س: {code_ltr(f'${qvol / 1e6:.1f}M')}",
@@ -1295,7 +1306,7 @@ def scr_check_symbol(ticker, funding_map):
     lines.append(f"🧭 <b>دلالة السلوك:</b> {meaning}")
 
     if repeat_reason:
-        lines.append(f"🔁 <b>سبب التكرار:</b> {repeat_reason}")
+        lines.append(f"🔁 <b>سبب التكرار (تكرار رقم {new_count_scr}):</b> {repeat_reason}")
 
     scr_last_ts[sym] = now
     scr_last_state[sym] = {
@@ -1306,6 +1317,7 @@ def scr_check_symbol(ticker, funding_map):
         "trd1h": trd1h if trd1h is not None else 0.0,
         "rvol15": rvol15 if rvol15 is not None else 0.0,
         "oi1h": oi1h if oi1h is not None else 0.0,
+        "count": new_count_scr,
         "ts": now,
     }
     return "\n".join(lines)
@@ -1367,12 +1379,12 @@ def main():
 
     if FUT_BOT_TOKEN and FUT_CHAT_ID:
         send_tg_html(FUT_BOT_TOKEN, FUT_CHAT_ID,
-                     "✅ بوت التنبيهات المدمج v15 يعمل الآن.\n"
+                     "✅ بوت التنبيهات المدمج v16 يعمل الآن.\n"
                      "🟦 [فيوتشر] • 🟩 [سبوت] • 🟨 [رادار التأكيد]")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID and (SPOT_CHAT_ID != FUT_CHAT_ID or SPOT_BOT_TOKEN != FUT_BOT_TOKEN):
         send_tg_html(SPOT_BOT_TOKEN, SPOT_CHAT_ID,
-                     "✅ بوت تنبيهات السبوت v15 يعمل الآن (حد الحجم 2M).")
+                     "✅ بوت تنبيهات السبوت v16 يعمل الآن (حد الحجم 2M).")
 
     if SPOT_BOT_TOKEN and SPOT_CHAT_ID:
         spot_valid_symbols = spot_load_symbols()
